@@ -1,0 +1,67 @@
+[hidden] { display: none !important; }
+button, a { -webkit-tap-highlight-color: transparent; }
+button { cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid #85afff; outline-offset: 4px; }
+.tabs { display: flex; background: #1a1e26; padding: 5px; border: 1px solid #303644; border-radius: 14px; gap: 5px; margin: 20px 0 24px; }
+.tabs button { border: 0; background: transparent; color: #a5adbd; padding: 12px 8px; }
+.tabs [aria-selected=true] { background: #30394a; color: #fff; box-shadow: 0 2px 6px #0003; }
+.count { display: inline-block; margin-left: 5px; border-radius: 12px; padding: 1px 7px; background: #779dff; color: #101827; font-size: 12px; font-weight: 700; }
+.section-heading, .panel-heading, .queue-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.section-heading { margin: 4px 0 22px; }
+.section-heading h2 { font-size: 27px; margin: 0 0 5px; }
+.muted { color: #a5adbd; margin: 0; font-size: 14px; }
+.muted strong { color: #ccd3df; font-weight: 500; }
+.local-label { font-size: 10px; font-weight: 700; letter-spacing: 1px; color: #a4b7d3; border: 1px solid #34445a; border-radius: 6px; padding: 7px; white-space: nowrap; }
+.file-panel { border: 1px solid #333b4a; border-radius: 18px; background: #191e27; padding: 20px; margin-bottom: 16px; }
+.panel-heading { margin-bottom: 18px; }
+.panel-heading h3 { font-size: 17px; font-weight: 600; margin: 0; }
+.direction { color: #89a9ee; font-size: 24px; }
+.upload-drop { border: 1px dashed #526888; border-radius: 13px; padding: 22px 12px; text-align: center; background: #202a3b; transition: background .15s, border-color .15s; }
+.upload-drop.drag-over { border-color: #a6c6ff; background: #2b4262; }
+.upload-symbol { width: 42px; height: 42px; border-radius: 12px; background: #304361; color: #b6d1ff; display: grid; place-items: center; margin: 0 auto; font-size: 28px; }
+.upload-drop p { font-size: 14px; margin: 14px 0; color: #d4dceb; }
+.upload-drop .primary { width: auto; min-width: 160px; border: 1px solid #8bb2ff; background: #89b0ff; color: #101d34; padding: 11px 22px; font-weight: 650; }
+.primary:hover { background: #a1c0ff; }
+.upload-drop small { display: block; color: #9baecb; font-size: 12px; margin-top: 14px; }
+.hint { font-size: 12px; line-height: 1.7; color: #9aa7bc; margin: 14px 0 0; }
+.text-button { border: 0; background: transparent; width: auto; padding: 8px 2px; font-size: 12px; color: #a9c7ff; white-space: nowrap; }
+.text-button:hover { color: #d2e1ff; }
+.queue-heading { font-size: 12px; color: #afbacd; margin: 18px 0 4px; }
+.file-list { margin: 0; padding: 0; list-style: none; }
+.file-row { padding: 15px 0; border-top: 1px solid #303947; display: flex; gap: 12px; align-items: center; }
+.file-info { flex: 1; min-width: 0; }
+.file-name { font-size: 14px; font-weight: 550; overflow-wrap: anywhere; margin: 0 0 5px; line-height: 1.5; }
+.file-meta { font-size: 12px; color: #a3b2c9; line-height: 1.5; margin: 0; }
+.file-meta.success { color: #8dd4ae; }
+.file-meta.failed { color: #ffacac; }
+.file-actions { display: flex; gap: 12px; align-items: center; flex-shrink: 0; }
+.file-action { border: 1px solid #435571; border-radius: 9px; padding: 8px 11px; color: #c2d8ff; background: #263348; font-size: 12px; text-decoration: none; display: inline-block; width: auto; min-height: 36px; text-align: center; }
+.file-action:hover { background: #334563; }
+.file-dismiss { border: 0; background: transparent; font-size: 20px; padding: 5px; color: #9caac1; width: 30px; }
+.file-dismiss:hover { color: #fff; }
+.upload-progress { display: block; appearance: none; width: 100%; height: 5px; border: 0; border-radius: 8px; overflow: hidden; background: #344157; margin-top: 10px; accent-color: #8fb6ff; }
+.upload-progress::-webkit-progress-bar { background: #344157; }
+.upload-progress::-webkit-progress-value { background: #8fb6ff; border-radius: 8px; }
+.upload-progress::-moz-progress-bar { background: #8fb6ff; border-radius: 8px; }
+.empty-state { text-align: center; padding: 12px 0 22px; }
+.empty-state>span { font-size: 26px; color: #8099c4; }
+.empty-state p { font-size: 15px; color: #d5dce7; margin: 10px 0; }
+.empty-state small { font-size: 12px; line-height: 1.8; color: #9aa7bc; }
+.empty-state strong { color: #b6c5dc; font-weight: 500; }
+.notice { font-size: 13px; line-height: 1.6; border: 1px solid #70454e; background: #35212a; border-radius: 12px; padding: 12px 15px; color: #ffb5bf; }
+.transfer-message { font-size: 13px; line-height: 1.6; color: #adc9f5; min-height: 20px; }
+#touchpad small { padding: 0 12px; text-align: center; line-height: 1.6; }
+@media(max-width:400px) {
+  main { padding: 12px; }
+  .brand { gap: 8px; }
+  .brand img { width: 36px; height: 36px; }
+  h1 { font-size: 24px; }
+  #connection { font-size: 12px; }
+  .file-panel { padding: 16px; }
+  .local-label { font-size: 9px; padding: 5px; }
+  .file-actions { gap: 6px; }
+  .file-action { padding: 8px; }
+  .section-heading { gap: 8px; }
+}
+@media(prefers-reduced-motion:reduce) { .upload-drop { transition: none; } }

@@ -8,5 +8,12 @@
     <AssemblyName>RemoteDeck</AssemblyName>
     <RootNamespace>RemoteDeck</RootNamespace>
     <ApplicationIcon>Assets\RemoteDeck.ico</ApplicationIcon>
+    <Version>1.1.0</Version>
   </PropertyGroup>
+  <ItemGroup>
+    <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Remove="tests\**\*.cs" />
+    <Content Remove="tests\**;artifacts\**" />
+    <None Remove="artifacts\**" />
+  </ItemGroup>
 </Project>

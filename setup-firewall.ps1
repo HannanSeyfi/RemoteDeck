@@ -2,6 +2,7 @@
 # It intentionally scopes access to Private networks and the local subnet.
 $ErrorActionPreference = 'Stop'
 $app = Join-Path $PSScriptRoot 'publish\RemoteDeck.exe'
+if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { $app = Join-Path $PSScriptRoot 'RemoteDeck.exe' }
 if (-not (Test-Path -LiteralPath $app)) { throw "Published executable not found: $app" }
 Get-NetFirewallRule -DisplayName 'RemoteDeck development' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 Get-NetFirewallRule -DisplayName 'RemoteDeck' -ErrorAction SilentlyContinue | Remove-NetFirewallRule

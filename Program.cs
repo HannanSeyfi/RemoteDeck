@@ -3,16 +3,25 @@ using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text.Json;
 using System.Threading;
+using System.Diagnostics;
 using RemoteDeck;
 
 var mutex = new Mutex(true, "RemoteDeck.SingleInstance", out var firstInstance);
 if (!firstInstance) return;
 
-var builder = WebApplication.CreateBuilder(args);
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    ContentRootPath = AppContext.BaseDirectory,
+    WebRootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot")
+});
 builder.WebHost.ConfigureKestrel(options => { options.ListenAnyIP(8765); options.Limits.MaxRequestBodySize = 16 * 1024; });
 builder.Services.AddSingleton<PairingService>();
 builder.Services.AddSingleton<WindowsInputService>();
 builder.Services.AddSingleton<RemoteDeckState>();
+builder.Services.AddSingleton<FileTransferOptions>();
+builder.Services.AddSingleton<FileTransferService>();
+builder.Services.AddHostedService(services => services.GetRequiredService<FileTransferService>());
 var app = builder.Build();
 var controllerGate = new SemaphoreSlim(1, 1);
 
@@ -26,10 +35,12 @@ app.Use(async (context, next) =>
 });
 app.UseDefaultFiles(); app.UseStaticFiles();
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
+app.MapFileTransfers();
 
 app.MapGet("/api/status", (HttpContext context, PairingService pairing, RemoteDeckState state) => Results.Ok(new
 {
-    paired = pairing.IsValid(context.Request.Cookies["rd_token"]), computerName = Environment.MachineName, enabled = state.Enabled
+    paired = pairing.IsValid(context.Request.Cookies["rd_token"]), computerName = Environment.MachineName, enabled = state.Enabled,
+    fileTransfersEnabled = state.FileTransfersEnabled
 }));
 app.MapPost("/api/pair", (PairRequest request, HttpContext context, PairingService pairing) =>
 {
@@ -80,40 +91,71 @@ app.MapGet("/ws", async (HttpContext context, PairingService pairing, WindowsInp
 });
 
 var pairingService = app.Services.GetRequiredService<PairingService>();
-await app.StartAsync();
-var tray = new RemoteDeckTrayContext(app, pairingService, app.Services.GetRequiredService<RemoteDeckState>());
-Application.Run(tray);
+app.StartAsync().GetAwaiter().GetResult();
+// Native file pickers require an STA thread; keep the tray on its own UI thread.
+var trayThread = new Thread(() =>
+{
+    ApplicationConfiguration.Initialize();
+    using var tray = new RemoteDeckTrayContext(app, pairingService, app.Services.GetRequiredService<RemoteDeckState>(), app.Services.GetRequiredService<FileTransferService>());
+    Application.Run(tray);
+});
+trayThread.SetApartmentState(ApartmentState.STA);
+trayThread.Start();
+trayThread.Join();
 using (var shutdownTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
 {
-    try { await app.StopAsync(shutdownTimeout.Token); }
+    try { app.StopAsync(shutdownTimeout.Token).GetAwaiter().GetResult(); }
     catch (OperationCanceledException) { }
 }
 mutex.ReleaseMutex(); mutex.Dispose();
 
 public sealed record PairRequest(string? Code, string? DeviceName);
-public sealed class RemoteDeckState { public bool Enabled { get; set; } = true; }
 
 public sealed class RemoteDeckTrayContext : ApplicationContext
 {
     private readonly WebApplication _app; private readonly PairingService _pairing; private readonly RemoteDeckState _state; private readonly NotifyIcon _icon;
-    public RemoteDeckTrayContext(WebApplication app, PairingService pairing, RemoteDeckState state)
+    private readonly FileTransferService _transfers;
+    private CancellationTokenSource? _sharingCancellation;
+    public RemoteDeckTrayContext(WebApplication app, PairingService pairing, RemoteDeckState state, FileTransferService transfers)
     {
-        _app = app; _pairing = pairing; _state = state;
+        _app = app; _pairing = pairing; _state = state; _transfers = transfers;
+        var applicationIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
+        _icon = new NotifyIcon { Icon = applicationIcon, Text = "RemoteDeck", Visible = true };
         var menu = new ContextMenuStrip();
         menu.Items.Add("Show connection details", null, (_, _) => ShowDetails());
         menu.Items.Add("Regenerate pairing code", null, (_, _) => { _pairing.RegenerateCode(); ShowDetails(); });
         var devicesMenu = new ToolStripMenuItem("Revoke a paired device");
         menu.Items.Add(devicesMenu);
+        var sendMenu = new ToolStripMenuItem("Send files to device");
+        menu.Items.Add(sendMenu);
+        menu.Items.Add("Open received files", null, (_, _) =>
+            Process.Start(new ProcessStartInfo(_transfers.ReceivedDirectory) { UseShellExecute = true }));
+        menu.Items.Add("Stop sharing all files", null, (_, _) =>
+        {
+            _sharingCancellation?.Cancel();
+            _transfers.StopSharingAll();
+            _icon.ShowBalloonTip(3000, "RemoteDeck", "Shared files have been removed. Your original files are unchanged.", ToolTipIcon.Info);
+        });
+        var fileTransfersItem = new ToolStripMenuItem("Enable file transfers") { Checked = state.FileTransfersEnabled, CheckOnClick = true };
+        fileTransfersItem.CheckedChanged += (_, _) => _state.FileTransfersEnabled = fileTransfersItem.Checked;
+        menu.Items.Add(fileTransfersItem);
+        menu.Items.Add(new ToolStripSeparator());
         menu.Opening += (_, _) =>
         {
             devicesMenu.DropDownItems.Clear();
+            sendMenu.DropDownItems.Clear();
+            sendMenu.Enabled = _state.FileTransfersEnabled && _sharingCancellation is null;
             var devices = _pairing.GetDevices();
             if (devices.Count == 0) devicesMenu.DropDownItems.Add("No paired devices");
+            if (devices.Count == 0) sendMenu.DropDownItems.Add(new ToolStripMenuItem("Pair a device first") { Enabled = false });
             foreach (var device in devices)
             {
                 var item = new ToolStripMenuItem($"{device.Name} ({device.CreatedUtc.LocalDateTime:g})");
-                item.Click += (_, _) => _pairing.Revoke(device.Name);
+                item.Click += (_, _) => _pairing.Revoke(device.Id);
                 devicesMenu.DropDownItems.Add(item);
+                var sendItem = new ToolStripMenuItem($"{device.Name} ({device.CreatedUtc.LocalDateTime:g})");
+                sendItem.Click += async (_, _) => await ShareFilesAsync(device);
+                sendMenu.DropDownItems.Add(sendItem);
             }
         };
         menu.Items.Add("Enable remote control", null, (_, _) => { _state.Enabled = true; });
@@ -121,15 +163,44 @@ public sealed class RemoteDeckTrayContext : ApplicationContext
         menu.Items.Add("Revoke all paired devices", null, (_, _) => _pairing.ForgetAll());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
-        var applicationIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
-        _icon = new NotifyIcon { Icon = applicationIcon, Text = "RemoteDeck", Visible = true, ContextMenuStrip = menu };
+        _icon.ContextMenuStrip = menu;
         _icon.DoubleClick += (_, _) => ShowDetails();
+    }
+    private async Task ShareFilesAsync(PairedDevice device)
+    {
+        if (_sharingCancellation is not null) return;
+        using var picker = new OpenFileDialog { Title = $"Send files to {device.Name}", Multiselect = true, CheckFileExists = true };
+        if (picker.ShowDialog() != DialogResult.OK) return;
+        using var cancellation = new CancellationTokenSource();
+        _sharingCancellation = cancellation;
+        var prepared = 0;
+        try
+        {
+            foreach (var path in picker.FileNames)
+            {
+                _icon.Text = $"RemoteDeck: preparing {prepared + 1} of {picker.FileNames.Length}";
+                await _transfers.ShareAsync(path, device.Id, cancellation.Token);
+                prepared++;
+            }
+            _icon.ShowBalloonTip(5000, "Files ready to download", $"{prepared} file(s) ready for {device.Name}. Open Files in RemoteDeck on that device.", ToolTipIcon.Info);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or TransferException)
+        {
+            _app.Logger.LogWarning(error, "Could not prepare files for sharing.");
+            MessageBox.Show($"{prepared} file(s) prepared.\n\n{error.Message}", "RemoteDeck file transfer", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            _sharingCancellation = null;
+            if (_icon.Visible) _icon.Text = "RemoteDeck";
+        }
     }
     private void ShowDetails()
     {
         var addresses = GetLocalIpv4Addresses().Select(a => $"http://{a}:8765");
         var devices = _pairing.GetDevices();
-        MessageBox.Show($"RemoteDeck\n\nPairing code: {_pairing.CurrentPairingCode}\n\nOpen on your device:\n{string.Join("\n", addresses)}\n\nPaired devices: {devices.Count}\nRemote control: {(_state.Enabled ? "enabled" : "disabled")}", "RemoteDeck", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        MessageBox.Show($"RemoteDeck\n\nPairing code: {_pairing.CurrentPairingCode}\n\nOpen on your device:\n{string.Join("\n", addresses)}\n\nPaired devices: {devices.Count}\nRemote control: {(_state.Enabled ? "enabled" : "disabled")}\nFile transfers: {(_state.FileTransfersEnabled ? "enabled" : "disabled")}\n\nReceive files in:\n{_transfers.ReceivedDirectory}", "RemoteDeck", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
     private static IEnumerable<IPAddress> GetLocalIpv4Addresses() => Dns.GetHostEntry(Dns.GetHostName()).AddressList.Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
     protected override void Dispose(bool disposing) { if (disposing) { _icon.Visible = false; _icon.Dispose(); } base.Dispose(disposing); }
@@ -137,6 +208,7 @@ public sealed class RemoteDeckTrayContext : ApplicationContext
     {
         // Leave the UI message loop first. Blocking it on Kestrel shutdown can
         // leave the process and notification icon present when a client was connected.
+        _sharingCancellation?.Cancel();
         _icon.Visible = false;
         base.ExitThreadCore();
     }
