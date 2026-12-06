@@ -1,10 +1,10 @@
 # RemoteDeck
 
-RemoteDeck is a local-Wi-Fi remote control and file-transfer app for a Windows PC, accessed from a browser on another device. It serves its UI locally, authenticates devices with a pairing code and long-lived HTTP-only cookie, limits control to one WebSocket at a time, and injects only predefined mouse, keyboard, text, and media commands through `SendInput`. The touchpad gestures and Files tab work with touchscreen browsers, including phones and tablets.
+RemoteDeck is a local-Wi-Fi remote control, live screen, and file-transfer app for a Windows PC, accessed from a browser on another device. It serves its UI locally, authenticates devices with a pairing code and long-lived HTTP-only cookie, limits control to one client at a time, and injects only predefined mouse, keyboard, text, and media commands through `SendInput`.
 
 ## Download
 
-Get the Windows x64 ZIP from [GitHub Releases](https://github.com/HannanSeyfi/RemoteDeck/releases/latest), extract the whole folder, and run `RemoteDeck.exe`. Keep `wwwroot` next to the executable. Existing paired devices are remembered when updating.
+Get the self-contained Windows x64 ZIP from [GitHub Releases](https://github.com/HannanSeyfi/RemoteDeck/releases/latest), extract the whole folder, and run `RemoteDeck.exe`. Keep `wwwroot` next to the executable. To update, exit RemoteDeck from the Windows tray before replacing the application files. Existing paired devices are remembered.
 
 For a first installation, run the included `setup-firewall.ps1` from an elevated PowerShell prompt to allow trusted local-network connections. Run `install-startup.ps1` if you want RemoteDeck to start when you sign in. The scripts work both in an extracted release and in this source checkout.
 
@@ -20,6 +20,37 @@ dotnet run
 Right-click the RemoteDeck tray icon and choose **Show connection details**. Open one of the displayed `http://<private-ip>:8765` addresses in a browser on a device connected to the same trusted Wi-Fi. Pair using the displayed eight-digit code.
 
 The process must run in the signed-in interactive Windows session. It is deliberately not a Windows Service and cannot control UAC's secure desktop or a higher-integrity administrator window.
+
+## Live Screen
+
+Open **Remote control** on a paired Android phone or iPad on the same Wi-Fi and tap **Live Screen**. The primary Windows display replaces the trackpad. Tap **Live Screen** again, or use the power icon in full screen, to stop streaming and return to the trackpad.
+
+### Touch gestures
+
+| Gesture | Result |
+| --- | --- |
+| Tap and release | Primary click at the spot you tapped. Clicks follow the Windows primary mouse-button setting. |
+| Hold for about one second | Right-click at the spot you held. |
+| Move one finger on the image | Drag with the primary mouse button held. |
+| Pinch anywhere | Zoom around the pinch point. |
+| Swipe with two fingers | Scroll the Windows app at the fitted size. Pan the view when zoomed or using **Fill**. |
+| Swipe with two fingers while **Lock View** is on | Scroll the Windows app while keeping the current zoom and position fixed. Unlock the view to pinch or pan again. |
+
+### Viewer controls
+
+- Tap the gear to show or retract the icon toolbar. Drag the gear to uncover part of the screen. RemoteDeck remembers its position in that browser. You can also move it with the arrow keys while it has keyboard focus.
+- Use the monitor icon to pick a connected Windows display. Touch input follows the selected display.
+- Tap the four-corners icon for **Full Screen**. Tap the exit icon to return to the inline viewer. Rotate the device or use **Rotate** in the full-screen toolbar to turn the image sideways while holding it in portrait. Browsers that lack system full screen use the available browser viewport.
+- **Fit** shows the entire Windows display. **Fill** covers the viewer and can crop the edges. **Reset Zoom** returns to the fitted display.
+- The keyboard icon opens a text field for typing into the focused Windows app. The grid icon shows the mouse buttons, drag toggle, media controls, and keys. The speedometer opens **Touch Speed** to adjust drag smoothing and scroll speed. Move it toward **Steady** for more smoothing.
+
+### Stream quality and frame rate
+
+- The signal-bars icon opens **Stream quality**. **Auto** starts at 720p and adjusts to connection conditions and screen activity. **720p** and **1080p** set resolution ceilings and preserve the display's aspect ratio. A zoomed crop can use its original pixels, so both presets can look identical when the crop fits within 720p.
+- The film-strip icon opens **Frame rate**. **Up to 60 fps** is the default. Choose **Up to 15 fps**, **Up to 30 fps**, or **Auto** if you prefer. **Auto** goes up to 30 fps. The browser remembers your selection, including **Auto**. Actual frame rates depend on screen activity, capture and decoding speed, and the connection.
+- RemoteDeck sends compressed JPEG updates for changed screen areas and can send a sharper crop when you zoom in. The stream waits for the browser to acknowledge each update before sending the next one.
+
+The Windows tray indicates when sharing is active. Use **Stop Live Screen** there to end sharing from the laptop. Sharing pauses on the Windows lock screen and secure desktop and resumes when the normal desktop is available.
 
 ## Transfer files
 
@@ -50,11 +81,11 @@ Run `.\install-startup.ps1` after publishing. It creates a shortcut to `publish\
 
 ## Security boundaries
 
-Use only on a trusted Private home network. The first version uses HTTP/WebSocket rather than encrypted HTTPS/WSS, so traffic is not suitable for shared Wi-Fi. Never expose port 8765 through the router. Revoke all devices from the tray menu if a paired device is lost; trusted-device hashes are stored in `%LOCALAPPDATA%\RemoteDeck\trusted-devices.json`.
+Use only on a trusted Private home network. RemoteDeck uses unencrypted HTTP and WebSocket traffic. Never expose port 8765 through the router. Revoke all devices from the tray menu if a paired device is lost. Trusted-device hashes are stored in `%LOCALAPPDATA%\RemoteDeck\trusted-devices.json`.
 
 Only paired devices can use the file endpoints. Upload and dismiss requests require a custom same-origin header, cross-origin requests are rejected, and uploaded files stay outside `wwwroot`. Unsafe Windows filenames and path traversal are rejected. Downloads use opaque IDs and attachment responses; browsers cannot browse the laptop's disk. Received files are never opened or executed automatically.
 
-The application does not execute shell commands, accept arbitrary remote file paths, load external JavaScript, synchronize clipboards, or provide screen streaming. File contents and pairing cookies are still sent over **unencrypted HTTP**. Use this release only on your trusted private network, including for file transfers.
+The application does not execute shell commands, accept arbitrary remote file paths, load external JavaScript, or synchronize clipboards. Live Screen requires the active paired controller. Screen images, file contents, and pairing cookies travel over **unencrypted HTTP/WebSocket**. Use RemoteDeck on your trusted private network.
 
 ## Verify changes
 
@@ -64,3 +95,11 @@ dotnet run --project tests\RemoteDeck.IntegrationTests -c Release
 ```
 
 The integration runner starts an isolated loopback server and uses generated files and separate pairing data under `artifacts\tests`. It checks uploads and downloads byte-for-byte, authentication, per-device access, Windows filename validation, duplicate handling, cancellation, partial-file cleanup, range downloads, restart persistence, disabling transfers, and device revocation. It does not control the mouse or keyboard or change your real paired devices.
+
+For a Live Screen smoke test, use the running Windows tray app and a paired phone or tablet:
+
+1. Turn Live Screen on and check tap, hold, drag, and keyboard input on the Windows display.
+2. Zoom and pan, then turn on **Lock View** and check that two-finger swipes scroll without moving the view.
+3. Switch displays and check that clicks land on the selected monitor.
+4. Enter full screen, rotate the view, and try **Fit** and **Fill**. Drag the gear, reload the app, and verify that its position is restored.
+5. Change stream quality and frame rate. Reload to verify that the browser remembers the frame-rate choice, then turn Live Screen off to return to the trackpad.

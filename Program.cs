@@ -8,6 +8,7 @@ using RemoteDeck;
 
 var mutex = new Mutex(true, "RemoteDeck.SingleInstance", out var firstInstance);
 if (!firstInstance) return;
+ApplicationConfiguration.Initialize();
 
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
@@ -19,6 +20,7 @@ builder.WebHost.ConfigureKestrel(options => { options.ListenAnyIP(8765); options
 builder.Services.AddSingleton<PairingService>();
 builder.Services.AddSingleton<WindowsInputService>();
 builder.Services.AddSingleton<RemoteDeckState>();
+builder.Services.AddSingleton<LiveScreenService>();
 builder.Services.AddSingleton<FileTransferOptions>();
 builder.Services.AddSingleton<FileTransferService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<FileTransferService>());
@@ -30,12 +32,13 @@ app.Use(async (context, next) =>
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
     context.Response.Headers["X-Frame-Options"] = "DENY";
     context.Response.Headers["Referrer-Policy"] = "no-referrer";
-    context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; frame-ancestors 'none'";
+    context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; frame-ancestors 'none'";
     await next();
 });
 app.UseDefaultFiles(); app.UseStaticFiles();
 app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
 app.MapFileTransfers();
+app.MapGet("/ws/live-screen", (HttpContext context, LiveScreenService live) => live.HandleAsync(context));
 
 app.MapGet("/api/status", (HttpContext context, PairingService pairing, RemoteDeckState state) => Results.Ok(new
 {
@@ -48,20 +51,25 @@ app.MapPost("/api/pair", (PairRequest request, HttpContext context, PairingServi
     context.Response.Cookies.Append("rd_token", token, new CookieOptions { HttpOnly = true, Secure = false, SameSite = SameSiteMode.Strict, Path = "/", MaxAge = TimeSpan.FromDays(90), IsEssential = true });
     return Results.Ok(new { paired = true });
 });
-app.MapGet("/ws", async (HttpContext context, PairingService pairing, WindowsInputService input, RemoteDeckState state) =>
+app.MapGet("/ws", async (HttpContext context, PairingService pairing, WindowsInputService input, RemoteDeckState state, LiveScreenService live) =>
 {
     if (!state.Enabled) { context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable; return; }
     if (!context.WebSockets.IsWebSocketRequest) { context.Response.StatusCode = 400; return; }
-    if (!pairing.IsValid(context.Request.Cookies["rd_token"])) { context.Response.StatusCode = 401; return; }
+    var device = pairing.GetDevice(context.Request.Cookies["rd_token"]);
+    if (device is null) { context.Response.StatusCode = 401; return; }
     var origin = context.Request.Headers.Origin.ToString();
     var expected = $"{context.Request.Scheme}://{context.Request.Host}";
     if (!string.IsNullOrEmpty(origin) && !origin.Equals(expected, StringComparison.OrdinalIgnoreCase)) { context.Response.StatusCode = 403; return; }
     if (!await controllerGate.WaitAsync(0)) { context.Response.StatusCode = 409; return; }
     WebSocket? socket = null;
+    LiveScreenController? controller = null;
     try
     {
         socket = await context.WebSockets.AcceptWebSocketAsync();
+        controller = live.Connect(device);
         var buffer = new byte[4096]; var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "session", id = controller.Id }, options),
+            WebSocketMessageType.Text, true, context.RequestAborted);
         var rateWindow = DateTimeOffset.UtcNow; var messageCount = 0;
         while (socket.State == WebSocketState.Open && !context.RequestAborted.IsCancellationRequested)
         {
@@ -76,13 +84,25 @@ app.MapGet("/ws", async (HttpContext context, PairingService pairing, WindowsInp
             if (result.MessageType != WebSocketMessageType.Text) continue;
             var now = DateTimeOffset.UtcNow; if (now - rateWindow >= TimeSpan.FromSeconds(1)) { rateWindow = now; messageCount = 0; }
             if (++messageCount > 300) { await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Too many commands", CancellationToken.None); return; }
-            try { var message = JsonSerializer.Deserialize<ControlMessage>(data.ToArray(), options); if (message is not null && state.Enabled) input.Execute(message); }
+            if (!pairing.HasDevice(device.Id)) { await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Device revoked", context.RequestAborted); return; }
+            try
+            {
+                var message = JsonSerializer.Deserialize<ControlMessage>(data.ToArray(), options);
+                if (message is not null && state.Enabled)
+                {
+                    if (message.Type != "screenPointer") input.Execute(message);
+                    else if (live.GetPointerBounds(controller, message.Display, message.Generation) is { } bounds)
+                        input.Execute(message, bounds);
+                }
+            }
             catch (JsonException) { }
             catch (Exception error) { app.Logger.LogWarning(error, "Remote-control command failed."); }
         }
     }
+    catch (Exception error) when (error is WebSocketException or OperationCanceledException) { }
     finally
     {
+        if (controller is not null) live.Disconnect(controller);
         try { input.ReleaseButtons(); }
         catch (Exception error) { app.Logger.LogWarning(error, "Held mouse buttons could not be released cleanly."); }
         socket?.Dispose();
@@ -95,8 +115,8 @@ app.StartAsync().GetAwaiter().GetResult();
 // Native file pickers require an STA thread; keep the tray on its own UI thread.
 var trayThread = new Thread(() =>
 {
-    ApplicationConfiguration.Initialize();
-    using var tray = new RemoteDeckTrayContext(app, pairingService, app.Services.GetRequiredService<RemoteDeckState>(), app.Services.GetRequiredService<FileTransferService>());
+    using var tray = new RemoteDeckTrayContext(app, pairingService, app.Services.GetRequiredService<RemoteDeckState>(),
+        app.Services.GetRequiredService<FileTransferService>(), app.Services.GetRequiredService<LiveScreenService>());
     Application.Run(tray);
 });
 trayThread.SetApartmentState(ApartmentState.STA);
@@ -115,10 +135,13 @@ public sealed class RemoteDeckTrayContext : ApplicationContext
 {
     private readonly WebApplication _app; private readonly PairingService _pairing; private readonly RemoteDeckState _state; private readonly NotifyIcon _icon;
     private readonly FileTransferService _transfers;
+    private readonly LiveScreenService _live;
+    private readonly System.Windows.Forms.Timer _sharingTimer;
+    private string? _screenViewer;
     private CancellationTokenSource? _sharingCancellation;
-    public RemoteDeckTrayContext(WebApplication app, PairingService pairing, RemoteDeckState state, FileTransferService transfers)
+    public RemoteDeckTrayContext(WebApplication app, PairingService pairing, RemoteDeckState state, FileTransferService transfers, LiveScreenService live)
     {
-        _app = app; _pairing = pairing; _state = state; _transfers = transfers;
+        _app = app; _pairing = pairing; _state = state; _transfers = transfers; _live = live;
         var applicationIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
         _icon = new NotifyIcon { Icon = applicationIcon, Text = "RemoteDeck", Visible = true };
         var menu = new ContextMenuStrip();
@@ -140,8 +163,11 @@ public sealed class RemoteDeckTrayContext : ApplicationContext
         fileTransfersItem.CheckedChanged += (_, _) => _state.FileTransfersEnabled = fileTransfersItem.Checked;
         menu.Items.Add(fileTransfersItem);
         menu.Items.Add(new ToolStripSeparator());
+        var stopScreen = new ToolStripMenuItem("Stop Live Screen", null, (_, _) => _live.Stop()) { Enabled = false };
+        menu.Items.Add(stopScreen);
         menu.Opening += (_, _) =>
         {
+            stopScreen.Enabled = _live.SharingWith is not null;
             devicesMenu.DropDownItems.Clear();
             sendMenu.DropDownItems.Clear();
             sendMenu.Enabled = _state.FileTransfersEnabled && _sharingCancellation is null;
@@ -151,7 +177,7 @@ public sealed class RemoteDeckTrayContext : ApplicationContext
             foreach (var device in devices)
             {
                 var item = new ToolStripMenuItem($"{device.Name} ({device.CreatedUtc.LocalDateTime:g})");
-                item.Click += (_, _) => _pairing.Revoke(device.Id);
+                item.Click += (_, _) => { _pairing.Revoke(device.Id); _live.Stop(device.Id); };
                 devicesMenu.DropDownItems.Add(item);
                 var sendItem = new ToolStripMenuItem($"{device.Name} ({device.CreatedUtc.LocalDateTime:g})");
                 sendItem.Click += async (_, _) => await ShareFilesAsync(device);
@@ -159,12 +185,28 @@ public sealed class RemoteDeckTrayContext : ApplicationContext
             }
         };
         menu.Items.Add("Enable remote control", null, (_, _) => { _state.Enabled = true; });
-        menu.Items.Add("Disable remote control", null, (_, _) => { _state.Enabled = false; });
-        menu.Items.Add("Revoke all paired devices", null, (_, _) => _pairing.ForgetAll());
+        menu.Items.Add("Disable remote control", null, (_, _) =>
+        {
+            _state.Enabled = false;
+            _live.Stop();
+            _app.Services.GetRequiredService<WindowsInputService>().ReleaseButtons();
+        });
+        menu.Items.Add("Revoke all paired devices", null, (_, _) => { _pairing.ForgetAll(); _live.Stop(); });
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
         _icon.ContextMenuStrip = menu;
         _icon.DoubleClick += (_, _) => ShowDetails();
+        _sharingTimer = new System.Windows.Forms.Timer { Interval = 400 };
+        _sharingTimer.Tick += (_, _) =>
+        {
+            var viewer = _live.SharingWith;
+            if (viewer == _screenViewer) return;
+            _screenViewer = viewer;
+            _icon.Text = viewer is null ? "RemoteDeck" : "RemoteDeck — Live Screen is on";
+            if (viewer is not null)
+                _icon.ShowBalloonTip(3500, "RemoteDeck Live Screen", $"Sharing your screen with {viewer}. Use the tray menu to stop.", ToolTipIcon.Info);
+        };
+        _sharingTimer.Start();
     }
     private async Task ShareFilesAsync(PairedDevice device)
     {
@@ -193,7 +235,7 @@ public sealed class RemoteDeckTrayContext : ApplicationContext
         finally
         {
             _sharingCancellation = null;
-            if (_icon.Visible) _icon.Text = "RemoteDeck";
+            if (_icon.Visible) _icon.Text = _screenViewer is null ? "RemoteDeck" : "RemoteDeck — Live Screen is on";
         }
     }
     private void ShowDetails()
@@ -203,12 +245,17 @@ public sealed class RemoteDeckTrayContext : ApplicationContext
         MessageBox.Show($"RemoteDeck\n\nPairing code: {_pairing.CurrentPairingCode}\n\nOpen on your device:\n{string.Join("\n", addresses)}\n\nPaired devices: {devices.Count}\nRemote control: {(_state.Enabled ? "enabled" : "disabled")}\nFile transfers: {(_state.FileTransfersEnabled ? "enabled" : "disabled")}\n\nReceive files in:\n{_transfers.ReceivedDirectory}", "RemoteDeck", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
     private static IEnumerable<IPAddress> GetLocalIpv4Addresses() => Dns.GetHostEntry(Dns.GetHostName()).AddressList.Where(a => a.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(a));
-    protected override void Dispose(bool disposing) { if (disposing) { _icon.Visible = false; _icon.Dispose(); } base.Dispose(disposing); }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) { _sharingTimer.Dispose(); _icon.Visible = false; _icon.Dispose(); }
+        base.Dispose(disposing);
+    }
     protected override void ExitThreadCore()
     {
         // Leave the UI message loop first. Blocking it on Kestrel shutdown can
         // leave the process and notification icon present when a client was connected.
         _sharingCancellation?.Cancel();
+        _live.Stop();
         _icon.Visible = false;
         base.ExitThreadCore();
     }

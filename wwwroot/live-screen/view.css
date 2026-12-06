@@ -1,0 +1,240 @@
+#touchpad[hidden], #pointer-speed[hidden], #live-view [hidden] { display: none; }
+
+.live-switch {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0;
+  color: #bbc4d4;
+  font-size: .88rem;
+}
+
+.live-switch button { width: auto; flex: none; }
+.live-switch button[aria-pressed="true"] { background: #17365b; border-color: #6ba6f3; }
+.live-switch button:disabled { opacity: .55; }
+
+#live-view {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #424753;
+  border-radius: 18px;
+  background: #0d0f13;
+}
+
+#live-view[hidden] { display: none; }
+
+#live-surface {
+  position: relative;
+  height: clamp(190px, 45vh, 460px);
+  min-height: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+#live-image { display: block; width: 100%; height: 100%; }
+
+#live-status {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: #0d0f13c9;
+  color: #e0e7f2;
+  font-size: .95rem;
+  text-align: center;
+  pointer-events: none;
+}
+
+#live-settings {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #c8d5e14d;
+  border-radius: 12px;
+  background: #171b23dd;
+  color: #fff;
+  font: 24px/1 system-ui, "Segoe UI Symbol", sans-serif;
+  touch-action: manipulation;
+}
+
+#live-settings[aria-expanded="true"] { background: #17365b; border-color: #6ba6f3; }
+
+#live-settings-area {
+  position: absolute;
+  z-index: 2;
+  inset: 8px;
+  pointer-events: none;
+}
+
+#live-settings-area #live-settings {
+  inset: auto;
+  top: calc(var(--live-gear-y, 0) * max(0px, 100% - 44px));
+  left: calc(var(--live-gear-x, 1) * max(0px, 100% - 44px));
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+}
+
+#live-settings-area #live-settings.is-dragging { cursor: grabbing; }
+
+#live-toolbar, #live-type {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px;
+  background: #171b23;
+}
+
+#live-toolbar { justify-content: center; flex-wrap: wrap; }
+#live-toolbar button, #live-toolbar select, #live-type button { width: auto; flex: none; }
+
+#live-toolbar button, #live-toolbar select, #live-type button, #live-type input {
+  min-height: 40px;
+  padding: 7px 10px;
+  border: 1px solid #454b59;
+  border-radius: 8px;
+  background: #252a34;
+  color: #f4f4f5;
+  font: inherit;
+}
+
+#live-toolbar button, #live-toolbar select, #live-type button { font-size: .86rem; }
+#live-toolbar button[aria-pressed="true"], #live-toolbar button[aria-expanded="true"] { background: #17365b; }
+
+#live-toolbar.live-icon-toolbar { gap: 2px; padding: 3px 6px; }
+
+#live-toolbar.live-icon-toolbar :is(.live-tool, .live-picker):not([hidden]) {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #dce5f3;
+  cursor: pointer;
+}
+
+#live-toolbar.live-icon-toolbar :is(.live-tool:hover, .live-picker:hover) { background: #252e3d; }
+#live-toolbar.live-icon-toolbar .live-tool:is([aria-pressed="true"], [aria-expanded="true"]) {
+  border-color: #567faa;
+  background: #17365b;
+  color: #eef6ff;
+}
+
+#live-toolbar .live-tool:focus-visible,
+#live-toolbar .live-picker:focus-within {
+  outline: 2px solid #88b9ff;
+  outline-offset: -2px;
+}
+
+#live-toolbar :is(.live-tool, .live-picker) svg {
+  display: block;
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+#live-toolbar .live-tool .live-icon-active,
+#live-toolbar .live-tool[aria-pressed="true"] .live-icon-default,
+#live-view.is-fullscreen #live-fullscreen .live-icon-default { display: none; }
+
+#live-toolbar .live-tool[aria-pressed="true"] .live-icon-active,
+#live-view.is-fullscreen #live-fullscreen .live-icon-active { display: block; }
+
+#live-toolbar .live-picker::after {
+  position: absolute;
+  right: 5px;
+  bottom: 8px;
+  width: 4px;
+  height: 4px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(45deg);
+  pointer-events: none;
+  content: "";
+}
+
+#live-toolbar .live-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+#live-type input { flex: 1 1 auto; min-width: 0; width: auto; font-size: 16px; }
+#live-speed-panel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px;
+  background: #171b23;
+  font-size: .86rem;
+}
+#live-speed-panel input { min-width: 32px; padding: 8px 0; accent-color: #6ba6f3; }
+#live-display { max-width: min(42vw, 190px); text-overflow: ellipsis; }
+#live-drawer { overflow: auto; padding: 0 10px 10px; max-height: 34dvh; }
+#live-view.live-typing:not(.is-fullscreen) #live-surface {
+  height: clamp(88px, calc(var(--live-vh, 100dvh) - 112px), 38vh);
+}
+
+body.live-fullscreen { overflow: hidden; }
+#live-view.is-fullscreen {
+  position: fixed;
+  z-index: 100;
+  top: var(--live-top, 0px);
+  left: var(--live-left, 0px);
+  width: 100vw;
+  height: 100vh;
+  width: var(--live-vw, 100dvw);
+  height: var(--live-vh, 100dvh);
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 0;
+  overscroll-behavior: contain;
+}
+
+#live-view.is-fullscreen #live-surface { height: auto; flex: 1; }
+#live-view.is-fullscreen > #live-settings {
+  inset-block-start: calc(8px + env(safe-area-inset-top));
+  inset-inline-end: calc(8px + env(safe-area-inset-right));
+}
+#live-view.is-fullscreen #live-settings-area {
+  inset-block-start: calc(8px + env(safe-area-inset-top));
+  inset-block-end: calc(8px + env(safe-area-inset-bottom));
+  inset-inline-start: calc(8px + env(safe-area-inset-left));
+  inset-inline-end: calc(8px + env(safe-area-inset-right));
+}
+#live-view.is-fullscreen #live-toolbar {
+  background: #171b23e8;
+  padding-inline: max(7px, env(safe-area-inset-left), env(safe-area-inset-right));
+  padding-bottom: max(7px, env(safe-area-inset-bottom));
+}
+
+#live-view.is-fullscreen #live-type {
+  padding-inline: max(7px, env(safe-area-inset-left), env(safe-area-inset-right));
+  padding-bottom: max(7px, env(safe-area-inset-bottom));
+}

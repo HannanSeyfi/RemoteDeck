@@ -6,12 +6,13 @@ namespace RemoteDeck;
 public sealed record ControlMessage(
     string Type, int Dx = 0, int Dy = 0, int Delta = 0,
     string? Button = null, string? State = null, string? Key = null,
-    string? Value = null, string? Action = null);
+    string? Value = null, string? Action = null, int X = 0, int Y = 0,
+    string? Display = null, int Generation = 0);
 
 public sealed class WindowsInputService
 {
     private readonly object _gate = new();
-    private readonly HashSet<string> _heldButtons = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, uint> _heldButtons = new(StringComparer.OrdinalIgnoreCase);
     private static readonly IReadOnlyDictionary<string, ushort> Keys =
         new Dictionary<string, ushort>(StringComparer.OrdinalIgnoreCase)
         {
@@ -29,13 +30,14 @@ public sealed class WindowsInputService
             ["volumeUp"] = 0xAF
         };
 
-    public void Execute(ControlMessage message)
+    public void Execute(ControlMessage message, Rectangle? displayBounds = null)
     {
         lock (_gate)
         {
             switch (message.Type)
             {
                 case "move": Move(Math.Clamp(message.Dx, -250, 250), Math.Clamp(message.Dy, -250, 250)); break;
+                case "screenPointer" when displayBounds is { } bounds: ScreenPointer(message, bounds); break;
                 case "click": Click(message.Button ?? "left"); break;
                 case "button": SetButton(message.Button ?? "left", message.State ?? "up"); break;
                 case "scroll": Scroll(Math.Clamp(message.Delta, -1200, 1200)); break;
@@ -54,9 +56,7 @@ public sealed class WindowsInputService
             if (_heldButtons.Count == 0)
                 return;
 
-            var releases = _heldButtons
-                .Select(button => MouseInput(GetButtonFlag(button, down: false)))
-                .ToArray();
+            var releases = _heldButtons.Values.Select(flag => MouseInput(flag)).ToArray();
 
             try { Send(releases); }
             finally { _heldButtons.Clear(); }
@@ -64,43 +64,57 @@ public sealed class WindowsInputService
     }
 
     private static void Move(int dx, int dy) => Send(MouseInput(MOUSEEVENTF_MOVE, dx, dy));
+    private void ScreenPointer(ControlMessage message, Rectangle displayBounds)
+    {
+        if (message.X is < 0 or > 65535 || message.Y is < 0 or > 65535) return;
+        var desktop = SystemInformation.VirtualScreen;
+        if (desktop.Width <= 0 || desktop.Height <= 0 || !desktop.Contains(displayBounds)) return;
+        var target = MapDisplayPoint(displayBounds, desktop, message.X, message.Y);
+        Send(MouseInput(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, target.X, target.Y));
+        switch (message.Action)
+        {
+            case "click": Click(message.Button ?? "left"); break;
+            case "down": SetButton("left", "down"); break;
+            case "up": SetButton("left", "up"); break;
+            case "scroll": Scroll(Math.Clamp(message.Delta, -1200, 1200)); break;
+        }
+    }
+    private static Point MapDisplayPoint(Rectangle display, Rectangle desktop, int x, int y)
+    {
+        var pixelX = display.Left + (int)Math.Round(x / 65535d * (display.Width - 1));
+        var pixelY = display.Top + (int)Math.Round(y / 65535d * (display.Height - 1));
+        return new Point(
+            (int)((pixelX - desktop.Left + .5) * 65536 / desktop.Width),
+            (int)((pixelY - desktop.Top + .5) * 65536 / desktop.Height));
+    }
     private static void Scroll(int delta) => Send(MouseInput(MOUSEEVENTF_WHEEL, mouseData: unchecked((uint)delta)));
     private static void Click(string button)
     {
-        var (down, up) = button.ToLowerInvariant() switch
-        {
-            "left" => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-            "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-            "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-            _ => throw new InvalidOperationException("Unknown mouse button.")
-        };
+        var (down, up) = GetButtonFlags(button, SystemInformation.MouseButtonsSwapped);
         Send(MouseInput(down), MouseInput(up));
     }
     private void SetButton(string button, string state)
     {
-        var normalizedButton = button.ToLowerInvariant();
-        var down = state.Equals("down", StringComparison.OrdinalIgnoreCase);
-
-        if (down && _heldButtons.Contains(normalizedButton))
-            return;
-
-        if (!down && !_heldButtons.Contains(normalizedButton))
-            return;
-
-        Send(MouseInput(GetButtonFlag(normalizedButton, down)));
-
-        if (down)
-            _heldButtons.Add(normalizedButton);
-        else
-            _heldButtons.Remove(normalizedButton);
-    }
-    private static uint GetButtonFlag(string button, bool down)
-    {
-        return button switch
+        if (state.Equals("down", StringComparison.OrdinalIgnoreCase))
         {
-            "left" => down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP,
-            "right" => down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP,
-            "middle" => down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP,
+            if (_heldButtons.ContainsKey(button)) return;
+            var (down, up) = GetButtonFlags(button, SystemInformation.MouseButtonsSwapped);
+            Send(MouseInput(down));
+            _heldButtons.Add(button, up);
+        }
+        else if (_heldButtons.TryGetValue(button, out var up))
+        {
+            Send(MouseInput(up));
+            _heldButtons.Remove(button);
+        }
+    }
+    private static (uint Down, uint Up) GetButtonFlags(string button, bool swapped)
+    {
+        return button.ToLowerInvariant() switch
+        {
+            "left" => swapped ? (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP) : (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            "right" => swapped ? (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP) : (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+            "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
             _ => throw new InvalidOperationException("Unknown mouse button.")
         };
     }
@@ -133,7 +147,7 @@ public sealed class WindowsInputService
     private const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1, KEYEVENTF_KEYUP = 2, KEYEVENTF_UNICODE = 4;
     private const uint MOUSEEVENTF_MOVE = 1, MOUSEEVENTF_LEFTDOWN = 2, MOUSEEVENTF_LEFTUP = 4,
         MOUSEEVENTF_RIGHTDOWN = 8, MOUSEEVENTF_RIGHTUP = 16, MOUSEEVENTF_MIDDLEDOWN = 32,
-        MOUSEEVENTF_MIDDLEUP = 64, MOUSEEVENTF_WHEEL = 0x800;
+        MOUSEEVENTF_MIDDLEUP = 64, MOUSEEVENTF_WHEEL = 0x800, MOUSEEVENTF_VIRTUALDESK = 0x4000, MOUSEEVENTF_ABSOLUTE = 0x8000;
     [DllImport("user32.dll", EntryPoint = "SendInput", SetLastError = true)]
     private static extern uint NativeSendInput(uint numberOfInputs, INPUT[] inputs, int sizeOfInput);
     [StructLayout(LayoutKind.Sequential)] private struct INPUT { public uint type; public INPUTUNION Data; }

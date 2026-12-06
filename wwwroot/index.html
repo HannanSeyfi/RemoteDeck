@@ -2,14 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>RemoteDeck</title>
   <link rel="icon" type="image/png" href="/icon.png">
   <link rel="apple-touch-icon" href="/icon.png">
-  <link rel="stylesheet" href="/styles.css?v=3">
+  <link rel="stylesheet" href="/styles.css?v=4">
   <link rel="stylesheet" href="/files.css?v=3">
-  <script src="/app.js?v=3" defer></script>
+  <link rel="stylesheet" href="/live-screen/view.css?v=2">
+  <script src="/app.js?v=5" defer></script>
   <script src="/files.js?v=3" defer></script>
+  <script src="/live-screen/view.js?v=5" defer></script>
 </head>
 <body>
 <main>
@@ -33,8 +35,88 @@
       <button id="files-tab" role="tab" aria-selected="false" aria-controls="files" tabindex="-1">Files <span id="file-count" class="count" hidden>0</span></button>
     </nav>
     <section id="controls" role="tabpanel" aria-labelledby="control-tab">
-      <div id="touchpad"><span>Move with one finger</span><small>Tap: right click · Two-finger move: scroll · Two-finger tap: left click</small></div>
-      <label class="slider">Pointer speed<input id="sensitivity" type="range" min=".5" max="3" value="1.4" step=".1"></label>
+      <div class="live-switch">
+        <button id="live-toggle" type="button" aria-controls="live-view" aria-pressed="false" disabled>Live Screen</button>
+        <span id="live-notice" role="status"></span>
+      </div>
+      <div id="touchpad"><span>Move with one finger</span><small>Tap to click · Two-finger tap for right click · Two-finger swipe to scroll</small></div>
+      <div id="live-view" hidden>
+        <div id="live-surface">
+          <canvas id="live-image" aria-label="Interactive live view of the laptop screen"></canvas>
+          <div id="live-status" role="status">Starting Live Screen…</div>
+          <div id="live-settings-area">
+            <button id="live-settings" type="button" aria-label="Show Live Screen controls" aria-description="Drag or use the arrow keys to move" title="Show Live Screen controls · Drag to move" aria-expanded="false" aria-controls="live-toolbar">
+              <span aria-hidden="true">&#9881;&#65038;</span>
+            </button>
+          </div>
+        </div>
+        <div id="live-toolbar" class="live-icon-toolbar" hidden>
+          <button id="live-fullscreen" class="live-tool" type="button" aria-label="Full Screen" title="Full Screen">
+            <svg class="live-icon-default" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/></svg>
+            <svg class="live-icon-active" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h5V4m11 5h-5V4M4 15h5v5m11-5h-5v5"/></svg>
+          </button>
+          <label class="live-picker" title="Laptop display" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4"/></svg>
+            <select id="live-display" aria-label="Laptop display"></select>
+          </label>
+          <button id="live-rotate" class="live-tool" type="button" aria-label="Rotate" title="Rotate" aria-pressed="false" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="7" width="9" height="13" rx="2" transform="rotate(30 13.5 13.5)"/><path d="M4 11a7 7 0 0 1 8-7m-3-2 3 2-2 3"/></svg>
+          </button>
+          <button id="live-fit" class="live-tool" type="button" aria-label="Fill viewer" title="Fill viewer" aria-pressed="false">
+            <svg class="live-icon-default" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10v6H7z"/></svg>
+            <svg class="live-icon-active" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m9 10-3-2m9 2 3-2m-9 6-3 2m9-2 3 2"/></svg>
+          </button>
+          <button id="live-reset" class="live-tool" type="button" aria-label="Reset Zoom" title="Reset Zoom" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m14.5 14.5 5 5M7.5 10h5"/></svg>
+          </button>
+          <button id="live-lock" class="live-tool" type="button" aria-label="Lock View" aria-pressed="false" title="Lock View">
+            <svg class="live-icon-default" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 7.5-2M12 15v2"/></svg>
+            <svg class="live-icon-active" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 1 1 8 0v3m-4 4v2"/></svg>
+          </button>
+          <button id="live-keyboard" class="live-tool" type="button" aria-label="Keyboard" title="Keyboard" aria-expanded="false" aria-controls="live-type">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6 9.5h.01m4 0h.01m4 0h.01m4 0h.01M6 14.5h.01m3.5 0h5m3.5 0h.01"/></svg>
+          </button>
+          <button id="live-controls" class="live-tool" type="button" aria-label="Controls" title="Controls" aria-expanded="false" aria-controls="live-drawer">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.2"/><rect x="14" y="4" width="6" height="6" rx="1.2"/><rect x="4" y="14" width="6" height="6" rx="1.2"/><rect x="14" y="14" width="6" height="6" rx="1.2"/></svg>
+          </button>
+          <button id="live-speed-button" class="live-tool" type="button" aria-label="Touch Speed" title="Touch Speed" aria-expanded="false" aria-controls="live-speed-panel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0H4m8-3 4-5M6.5 13h.01M12 8h.01m5.5 5h.01"/></svg>
+          </button>
+          <label class="live-picker" title="Stream quality · Auto">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19v-4m5 4V11m5 8V7m5 12V3"/></svg>
+            <select id="live-quality" aria-label="Stream quality">
+              <option value="auto">Auto</option>
+              <option value="720p">720p</option>
+              <option value="1080p">1080p</option>
+            </select>
+          </label>
+          <label class="live-picker" title="Frame rate · Up to 60 fps">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 10h4m-4 4h4m10-4h4m-4 4h4"/></svg>
+            <select id="live-fps" aria-label="Frame rate">
+              <option value="">Auto (up to 30 fps)</option>
+              <option value="15">Up to 15 fps</option>
+              <option value="30">Up to 30 fps</option>
+              <option value="60" selected>Up to 60 fps</option>
+            </select>
+          </label>
+          <button id="live-off" class="live-tool" type="button" aria-label="Turn Off" title="Turn Off" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9m-5.5-6a8 8 0 1 0 11 0"/></svg>
+          </button>
+        </div>
+        <div id="live-speed-panel" hidden>
+          <span aria-hidden="true">Steady</span>
+          <input id="live-speed" type="range" min="1" max="5" value="3" aria-label="Touch speed">
+          <span aria-hidden="true">Fast</span>
+        </div>
+        <div id="live-drawer" hidden></div>
+        <form id="live-type" hidden>
+          <input id="live-text" type="text" maxlength="1000" aria-label="Text to type on the laptop" placeholder="Type on laptop" enterkeyhint="send" autocomplete="off">
+          <button type="submit">Send</button>
+          <button id="live-hide-keyboard" type="button" aria-label="Hide keyboard">Close</button>
+        </form>
+      </div>
+      <label id="pointer-speed" class="slider">Pointer speed<input id="sensitivity" type="range" min=".5" max="3" value="1.4" step=".1"></label>
+      <div id="remote-actions">
       <div class="button-row"><button data-click="left">Left click</button><button id="drag-button">Drag off</button><button data-click="right">Right click</button></div>
       <h2>Media</h2>
       <div class="button-grid"><button data-media="previous">Previous</button><button data-media="playPause">Play/Pause</button><button data-media="next">Next</button><button data-media="volumeDown">Volume −</button><button data-media="mute">Mute</button><button data-media="volumeUp">Volume +</button></div>
@@ -43,6 +125,7 @@
       <h2>Type text</h2>
       <textarea id="text-input" maxlength="1000" aria-label="Text to type" placeholder="Text is typed into the focused Windows application"></textarea>
       <button id="send-text">Send text</button>
+      </div>
     </section>
     <section id="files" role="tabpanel" aria-labelledby="files-tab" hidden>
       <div class="section-heading"><div><h2>Files</h2><p class="muted">A direct connection to <strong id="computer-name">your laptop</strong>.</p></div><span class="local-label">LOCAL WI-FI</span></div>
