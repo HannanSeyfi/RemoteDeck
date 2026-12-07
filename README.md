@@ -19,6 +19,10 @@ dotnet run
 
 Right-click the RemoteDeck tray icon and choose **Show connection details**. Open one of the displayed `http://<private-ip>:8765` addresses in a browser on a device connected to the same trusted Wi-Fi. Pair using the displayed eight-digit code.
 
+Safari on iOS 12 can use the same RemoteDeck address for pairing, file transfers, and Live Screen. After updating, refresh the page to use your existing pairing. The browser can authenticate its WebSocket with a short-lived ticket when Safari omits the pairing cookie from the upgrade request.
+
+If RemoteDeck shows **In use**, another tab already has control. Select **Take Control** to move control to this tab.
+
 The process must run in the signed-in interactive Windows session. It is deliberately not a Windows Service and cannot control UAC's secure desktop or a higher-integrity administrator window.
 
 ## Live Screen
@@ -43,6 +47,7 @@ Open **Remote control** on a paired Android phone or iPad on the same Wi-Fi and 
 - Tap the four-corners icon for **Full Screen**. Tap the exit icon to return to the inline viewer. Rotate the device or use **Rotate** in the full-screen toolbar to turn the image sideways while holding it in portrait. Browsers that lack system full screen use the available browser viewport.
 - **Fit** shows the entire Windows display. **Fill** covers the viewer and can crop the edges. **Reset Zoom** returns to the fitted display.
 - The keyboard icon opens a text field for typing into the focused Windows app. The grid icon shows the mouse buttons, drag toggle, media controls, and keys. The speedometer opens **Touch Speed** to adjust drag smoothing and scroll speed. Move it toward **Steady** for more smoothing.
+- The **Trackpad** icon opens the relative trackpad below the live image in both the inline and full-screen viewers. The live image stays touch-interactive. Use **Pointer speed** to adjust the trackpad, and tap the icon again to hide it.
 
 ### Stream quality and frame rate
 
@@ -94,7 +99,7 @@ dotnet build -c Release
 dotnet run --project tests\RemoteDeck.IntegrationTests -c Release
 ```
 
-The integration runner starts an isolated loopback server and uses generated files and separate pairing data under `artifacts\tests`. It checks uploads and downloads byte-for-byte, authentication, per-device access, Windows filename validation, duplicate handling, cancellation, partial-file cleanup, range downloads, restart persistence, disabling transfers, and device revocation. It does not control the mouse or keyboard or change your real paired devices.
+The integration runner starts an isolated loopback server and uses generated files and separate pairing data under `artifacts\tests`. It checks WebSocket ticket authentication, device handoff, uploads and downloads byte-for-byte, per-device access, Windows filename validation, duplicate handling, cancellation, partial-file cleanup, range downloads, restart persistence, disabling transfers, and device revocation. It does not send mouse or keyboard commands or change your real paired devices.
 
 For a Live Screen smoke test, use the running Windows tray app and a paired phone or tablet:
 
@@ -102,4 +107,5 @@ For a Live Screen smoke test, use the running Windows tray app and a paired phon
 2. Zoom and pan, then turn on **Lock View** and check that two-finger swipes scroll without moving the view.
 3. Switch displays and check that clicks land on the selected monitor.
 4. Enter full screen, rotate the view, and try **Fit** and **Fill**. Drag the gear, reload the app, and verify that its position is restored.
-5. Change stream quality and frame rate. Reload to verify that the browser remembers the frame-rate choice, then turn Live Screen off to return to the trackpad.
+5. Open **Trackpad** while Live Screen is on. Move the pointer from the trackpad and tap the live image to check both types of input. Repeat in full screen.
+6. Change stream quality and frame rate. Reload to verify that the browser remembers the frame-rate choice, then turn Live Screen off to return to the trackpad.

@@ -1,7 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Net.WebSockets;
-using System.Text.Json;
 using System.Threading;
 using System.Diagnostics;
 using RemoteDeck;
@@ -20,12 +18,12 @@ builder.WebHost.ConfigureKestrel(options => { options.ListenAnyIP(8765); options
 builder.Services.AddSingleton<PairingService>();
 builder.Services.AddSingleton<WindowsInputService>();
 builder.Services.AddSingleton<RemoteDeckState>();
+builder.Services.AddSingleton<SocketTickets>();
 builder.Services.AddSingleton<LiveScreenService>();
 builder.Services.AddSingleton<FileTransferOptions>();
 builder.Services.AddSingleton<FileTransferService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<FileTransferService>());
 var app = builder.Build();
-var controllerGate = new SemaphoreSlim(1, 1);
 
 app.Use(async (context, next) =>
 {
@@ -36,9 +34,13 @@ app.Use(async (context, next) =>
     await next();
 });
 app.UseDefaultFiles(); app.UseStaticFiles();
-app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
+app.UseWebSockets(new WebSocketOptions
+{
+    KeepAliveInterval = TimeSpan.FromSeconds(20),
+    KeepAliveTimeout = TimeSpan.FromSeconds(15)
+});
 app.MapFileTransfers();
-app.MapGet("/ws/live-screen", (HttpContext context, LiveScreenService live) => live.HandleAsync(context));
+app.MapRemoteControl();
 
 app.MapGet("/api/status", (HttpContext context, PairingService pairing, RemoteDeckState state) => Results.Ok(new
 {
@@ -51,65 +53,6 @@ app.MapPost("/api/pair", (PairRequest request, HttpContext context, PairingServi
     context.Response.Cookies.Append("rd_token", token, new CookieOptions { HttpOnly = true, Secure = false, SameSite = SameSiteMode.Strict, Path = "/", MaxAge = TimeSpan.FromDays(90), IsEssential = true });
     return Results.Ok(new { paired = true });
 });
-app.MapGet("/ws", async (HttpContext context, PairingService pairing, WindowsInputService input, RemoteDeckState state, LiveScreenService live) =>
-{
-    if (!state.Enabled) { context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable; return; }
-    if (!context.WebSockets.IsWebSocketRequest) { context.Response.StatusCode = 400; return; }
-    var device = pairing.GetDevice(context.Request.Cookies["rd_token"]);
-    if (device is null) { context.Response.StatusCode = 401; return; }
-    var origin = context.Request.Headers.Origin.ToString();
-    var expected = $"{context.Request.Scheme}://{context.Request.Host}";
-    if (!string.IsNullOrEmpty(origin) && !origin.Equals(expected, StringComparison.OrdinalIgnoreCase)) { context.Response.StatusCode = 403; return; }
-    if (!await controllerGate.WaitAsync(0)) { context.Response.StatusCode = 409; return; }
-    WebSocket? socket = null;
-    LiveScreenController? controller = null;
-    try
-    {
-        socket = await context.WebSockets.AcceptWebSocketAsync();
-        controller = live.Connect(device);
-        var buffer = new byte[4096]; var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
-        await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(new { type = "session", id = controller.Id }, options),
-            WebSocketMessageType.Text, true, context.RequestAborted);
-        var rateWindow = DateTimeOffset.UtcNow; var messageCount = 0;
-        while (socket.State == WebSocketState.Open && !context.RequestAborted.IsCancellationRequested)
-        {
-            using var data = new MemoryStream(); WebSocketReceiveResult result;
-            do
-            {
-                result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), context.RequestAborted);
-                if (result.MessageType == WebSocketMessageType.Close) { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Closing", CancellationToken.None); return; }
-                if (data.Length + result.Count > 8192) { await socket.CloseAsync(WebSocketCloseStatus.MessageTooBig, "Message too large", CancellationToken.None); return; }
-                await data.WriteAsync(buffer.AsMemory(0, result.Count), context.RequestAborted);
-            } while (!result.EndOfMessage);
-            if (result.MessageType != WebSocketMessageType.Text) continue;
-            var now = DateTimeOffset.UtcNow; if (now - rateWindow >= TimeSpan.FromSeconds(1)) { rateWindow = now; messageCount = 0; }
-            if (++messageCount > 300) { await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Too many commands", CancellationToken.None); return; }
-            if (!pairing.HasDevice(device.Id)) { await socket.CloseAsync(WebSocketCloseStatus.PolicyViolation, "Device revoked", context.RequestAborted); return; }
-            try
-            {
-                var message = JsonSerializer.Deserialize<ControlMessage>(data.ToArray(), options);
-                if (message is not null && state.Enabled)
-                {
-                    if (message.Type != "screenPointer") input.Execute(message);
-                    else if (live.GetPointerBounds(controller, message.Display, message.Generation) is { } bounds)
-                        input.Execute(message, bounds);
-                }
-            }
-            catch (JsonException) { }
-            catch (Exception error) { app.Logger.LogWarning(error, "Remote-control command failed."); }
-        }
-    }
-    catch (Exception error) when (error is WebSocketException or OperationCanceledException) { }
-    finally
-    {
-        if (controller is not null) live.Disconnect(controller);
-        try { input.ReleaseButtons(); }
-        catch (Exception error) { app.Logger.LogWarning(error, "Held mouse buttons could not be released cleanly."); }
-        socket?.Dispose();
-        controllerGate.Release();
-    }
-});
-
 var pairingService = app.Services.GetRequiredService<PairingService>();
 app.StartAsync().GetAwaiter().GetResult();
 // Native file pickers require an STA thread; keep the tray on its own UI thread.

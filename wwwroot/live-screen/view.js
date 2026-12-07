@@ -18,13 +18,17 @@
   const quality = find('live-quality');
   const frameRate = find('live-fps');
   const displayPicker = find('live-display');
-  const displayControl = displayPicker.closest('.live-picker') ?? displayPicker;
+  const displayControl = displayPicker.closest('.live-picker') || displayPicker;
+  const nativePointers = typeof window.PointerEvent === 'function' && typeof surface.setPointerCapture === 'function';
   const speedButton = find('live-speed-button');
   const speedPanel = find('live-speed-panel');
   const speed = find('live-speed');
   const controlsButton = find('live-controls');
   const drawer = find('live-drawer');
   const actions = find('remote-actions');
+  const trackpadButton = find('live-trackpad');
+  const trackpadPanel = find('live-trackpad-panel');
+  const pointerSpeed = find('pointer-speed');
   const keyboard = find('live-type');
   const keyboardButton = find('live-keyboard');
   const textInput = find('live-text');
@@ -40,6 +44,7 @@
   const rightClickHold = 1000;
   const dragThreshold = 8;
   let connection = null;
+  let openingStream = false;
   let frameTimer = null;
   let viewportTimer = null;
   let lastSettings = '';
@@ -68,11 +73,11 @@
     const savedFrameRate = localStorage.getItem('remoteDeckFrameRate');
     if (frameRate && ['', '15', '30', '60'].includes(savedFrameRate)) frameRate.value = savedFrameRate;
     const savedGear = JSON.parse(localStorage.getItem('remoteDeckSettingsPosition'));
-    if (Number.isFinite(savedGear?.x) && Number.isFinite(savedGear?.y)) {
+    if (savedGear && Number.isFinite(savedGear.x) && Number.isFinite(savedGear.y)) {
       gearPosition.x = clamp(savedGear.x, 0, 1);
       gearPosition.y = clamp(savedGear.y, 0, 1);
     }
-  } catch { /* The browser can restrict storage. */ }
+  } catch (error) { /* The browser can restrict storage. */ }
 
   function showStatus(message) {
     status.textContent = message;
@@ -89,20 +94,35 @@
     }, 1800);
   }
 
-  function start() {
-    if (!controlSessionId || connection) return;
+  async function start() {
+    if (!controlSessionId || connection || openingStream) return;
+    const session = controlSessionId;
+    openingStream = true;
+    let activeConnection;
+    try {
+      const ticket = await requestSocketProtocol(session);
+      if (session !== controlSessionId || controlsSection.hidden) return;
+      activeConnection = openRemoteSocket('/ws/live-screen?session=' + encodeURIComponent(session), ticket);
+    } catch (error) {
+      notice.textContent = 'Could not start Live Screen. Tap to try again.';
+      return;
+    } finally {
+      openingStream = false;
+    }
     releaseDragToggle();
     notice.textContent = '';
-    drawer.append(actions);
+    drawer.appendChild(actions);
     viewer.hidden = false;
-    touchpad.hidden = true;
-    find('pointer-speed').hidden = true;
+    if (trackpadPanel) {
+      resetTrackpadGesture();
+      trackpadPanel.appendChild(touchpad);
+      trackpadPanel.appendChild(pointerSpeed);
+    } else {
+      touchpad.hidden = true;
+      pointerSpeed.hidden = true;
+    }
     toggle.setAttribute('aria-pressed', 'true');
     showStatus('Starting Live Screen…');
-    const url = new URL('/ws/live-screen', location.href);
-    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    url.searchParams.set('session', controlSessionId);
-    const activeConnection = new WebSocket(url);
     activeConnection.binaryType = 'arraybuffer';
     connection = activeConnection;
     lastSettings = '';
@@ -134,7 +154,7 @@
           watchStream(activeConnection);
         }
         activeConnection.send(JSON.stringify({ ack: sequence }));
-      } catch {
+      } catch (error) {
         if (connection === activeConnection) stop('The live image could not be displayed. Tap Live Screen to try again.');
       }
     });
@@ -144,7 +164,7 @@
       }
     });
     watchStream(activeConnection);
-    render();
+    updateViewport();
   }
 
   function stop(message = '') {
@@ -157,10 +177,14 @@
     exitFullScreen();
     setSettings(false);
     setViewLocked(false);
-    find('pointer-speed').after(actions);
+    if (trackpadPanel) {
+      viewer.parentNode.insertBefore(touchpad, viewer);
+      viewer.parentNode.insertBefore(pointerSpeed, viewer.nextSibling);
+    }
+    pointerSpeed.parentNode.insertBefore(actions, pointerSpeed.nextSibling);
     viewer.hidden = true;
     touchpad.hidden = false;
-    find('pointer-speed').hidden = false;
+    pointerSpeed.hidden = false;
     toggle.setAttribute('aria-pressed', 'false');
     notice.textContent = message;
     clearTimeout(frameTimer);
@@ -168,7 +192,7 @@
     activeDisplay = requestedDisplay = null;
     displaySelection = activeGeneration = 0;
     displayControl.hidden = true;
-    displayPicker.replaceChildren();
+    displayPicker.textContent = '';
     resetImage();
   }
 
@@ -191,10 +215,10 @@
   }
 
   function showDisplays(message) {
-    const options = message.displays.map(item => new Option(item.label, item.id));
-    displayPicker.replaceChildren(...options);
-    displayControl.hidden = options.length < 2;
-    displayPicker.value = message.active ?? '';
+    displayPicker.textContent = '';
+    message.displays.forEach(item => displayPicker.appendChild(new Option(item.label, item.id)));
+    displayControl.hidden = message.displays.length < 2;
+    displayPicker.value = message.active || '';
     updatePickerHint(displayPicker);
     if (activeGeneration !== message.generation) {
       cancelGesture();
@@ -218,7 +242,7 @@
   async function decodeImage(bytes) {
     const blob = new Blob([bytes], { type: 'image/jpeg' });
     if (typeof createImageBitmap === 'function') {
-      try { return await createImageBitmap(blob); } catch { /* Use browser image decoding. */ }
+      try { return await createImageBitmap(blob); } catch (error) { /* Use browser image decoding. */ }
     }
     const url = URL.createObjectURL(blob);
     const image = new Image();
@@ -247,10 +271,13 @@
       patches.push({ left, top, bytes: new Uint8Array(buffer, offset, length) });
       offset += length;
     }
-    const images = await Promise.allSettled(patches.map(patch => decodeImage(patch.bytes)));
+    const images = await Promise.all(patches.map(async patch => {
+      try { return await decodeImage(patch.bytes); }
+      catch (error) { return null; }
+    }));
     try {
       if (connection !== activeConnection || generation !== activeGeneration) return sequence;
-      if (images.some(image => image.status === 'rejected')) throw new Error('Invalid live image');
+      if (images.some(image => !image)) throw new Error('Invalid live image');
       if (dimensions.width !== desktopWidth || dimensions.height !== desktopHeight) {
         dimensions.width = desktopWidth;
         dimensions.height = desktopHeight;
@@ -266,12 +293,12 @@
       layer.region = { x, y, width, height };
       if (fullDesktop) detail.region = null;
       const destination = layer.canvas.getContext('2d', { alpha: false });
-      patches.forEach((patch, index) => destination.drawImage(images[index].value, patch.left, patch.top));
+      patches.forEach((patch, index) => destination.drawImage(images[index], patch.left, patch.top));
       cursor = cursorX < 0 || cursorY < 0 ? null : { x: cursorX, y: cursorY };
       render();
       return sequence;
     } finally {
-      images.forEach(image => image.value?.close?.());
+      images.forEach(image => { if (image && typeof image.close === 'function') image.close(); });
     }
   }
 
@@ -353,7 +380,7 @@
   }
 
   function updateSettings() {
-    if (connection?.readyState !== WebSocket.OPEN) return;
+    if (!connection || connection.readyState !== WebSocket.OPEN) return;
     const view = geometry();
     let region = null;
     if (view) {
@@ -370,7 +397,7 @@
           .map(value => Number(value.toFixed(4)));
       }
     }
-    const fps = frameRate?.value ? Number(frameRate.value) : null;
+    const fps = frameRate && frameRate.value ? Number(frameRate.value) : null;
     const settings = JSON.stringify({ quality: quality.value, fps, region, display: requestedDisplay, selection: displaySelection });
     if (lastSettings === settings) return;
     lastSettings = settings;
@@ -410,8 +437,10 @@
 
   function setViewLocked(locked) {
     viewLocked = locked;
-    lockButton?.setAttribute('aria-pressed', String(locked));
-    if (lockButton) lockButton.title = locked ? 'Unlock View' : 'Lock View';
+    if (lockButton) {
+      lockButton.setAttribute('aria-pressed', String(locked));
+      lockButton.title = locked ? 'Unlock View' : 'Lock View';
+    }
   }
 
   function updatePickerHint(picker) {
@@ -435,16 +464,41 @@
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 
+  function onPointer(element, type, handle) {
+    if (nativePointers) {
+      element.addEventListener(type, handle);
+      return;
+    }
+    const touchType = { pointerdown: 'touchstart', pointermove: 'touchmove', pointerup: 'touchend', pointercancel: 'touchcancel' }[type];
+    if (!touchType) return;
+
+    // Older Safari delivers each contact through Touch Events.
+    element.addEventListener(touchType, event => {
+      const preventDefault = () => { if (event.cancelable) event.preventDefault(); };
+      preventDefault();
+      event.stopPropagation();
+      for (let index = 0; index < event.changedTouches.length; index++) {
+        const touch = event.changedTouches[index];
+        if (!element.contains(touch.target)) continue;
+        handle({
+          type, pointerId: touch.identifier, pointerType: 'touch', button: 0,
+          clientX: touch.clientX, clientY: touch.clientY, timeStamp: event.timeStamp,
+          preventDefault, stopPropagation: () => event.stopPropagation()
+        });
+      }
+    }, { passive: false });
+  }
+
   function clearMotion(release = false) {
     if (motionFrame !== null) cancelAnimationFrame(motionFrame);
-    if (release || pointerMotion?.release) send({ type: 'button', button: 'left', state: 'up' });
+    if (release || (pointerMotion && pointerMotion.release)) send({ type: 'button', button: 'left', state: 'up' });
     pointerMotion = null;
     motionFrame = null;
   }
 
   function movePointer(point, finishing = false, release = false) {
     if (!pointerMotion) {
-      const start = gesture?.start ?? point;
+      const start = gesture ? gesture.start : point;
       pointerMotion = { point: start, sent: start, time: performance.now() };
     }
     pointerMotion.target = point;
@@ -459,7 +513,7 @@
     motionFrame = null;
     const motion = pointerMotion;
     if (!motion) return;
-    if (!ready) { clearMotion(gesture?.down); return; }
+    if (!ready) { clearMotion(gesture && gesture.down); return; }
     const response = responseTimes[Number(speed.value) - 1];
     const responseTime = motion.deadline ? Math.min(18, response) : response;
     const elapsed = Math.min(40, Math.max(1, now - motion.time));
@@ -481,20 +535,22 @@
   }
 
   function cancelGesture() {
-    clearTimeout(gesture?.holdTimer);
-    clearMotion(gesture?.down);
+    if (gesture) clearTimeout(gesture.holdTimer);
+    clearMotion(gesture && gesture.down);
     gesture = null;
-    for (const id of pointers.keys()) {
-      if (surface.hasPointerCapture(id)) surface.releasePointerCapture(id);
+    if (nativePointers) {
+      for (const id of pointers.keys()) {
+        if (surface.hasPointerCapture(id)) surface.releasePointerCapture(id);
+      }
     }
     pointers.clear();
   }
 
-  surface.addEventListener('pointerdown', event => {
+  onPointer(surface, 'pointerdown', event => {
     const view = geometry();
     if (!ready || !view || pointers.size >= 2 || event.button > 2) return;
     event.preventDefault();
-    surface.setPointerCapture(event.pointerId);
+    if (nativePointers) surface.setPointerCapture(event.pointerId);
     const point = pointOf(event);
     pointers.set(event.pointerId, point);
     if (pointers.size === 1) {
@@ -511,15 +567,15 @@
       }
       return;
     }
-    clearTimeout(gesture?.holdTimer);
-    clearMotion(gesture?.down);
+    if (gesture) clearTimeout(gesture.holdTimer);
+    clearMotion(gesture && gesture.down);
     const [a, b] = pointers.values();
     const mid = midpoint(a, b);
     gesture = { mode: 'undecided', span: Math.max(1, distance(a, b)), start: mid,
       anchor: desktopPoint(mid, view), previous: viewPoint(mid, view), initialZoom: zoom };
   });
 
-  surface.addEventListener('pointermove', event => {
+  onPointer(surface, 'pointermove', event => {
     if (!gesture || !pointers.has(event.pointerId)) return;
     const point = pointOf(event);
     pointers.set(event.pointerId, point);
@@ -557,7 +613,7 @@
     }
   });
 
-  surface.addEventListener('pointerup', event => {
+  onPointer(surface, 'pointerup', event => {
     if (!pointers.delete(event.pointerId) || !gesture) return;
     clearTimeout(gesture.holdTimer);
     const point = pointOf(event);
@@ -575,8 +631,8 @@
     }
     if (!pointers.size) { gesture = null; scheduleSettings(); }
   });
-  surface.addEventListener('pointercancel', cancelGesture);
-  surface.addEventListener('lostpointercapture', event => {
+  onPointer(surface, 'pointercancel', cancelGesture);
+  onPointer(surface, 'lostpointercapture', event => {
     if (pointers.has(event.pointerId)) cancelGesture();
   });
   surface.addEventListener('contextmenu', event => event.preventDefault());
@@ -598,8 +654,11 @@
 
   function updatePanels() {
     viewer.classList.toggle('live-typing', !keyboard.hidden);
-    paintSoon();
-    scheduleSettings();
+    updateViewport();
+  }
+
+  function revealTextInput() {
+    textInput.scrollIntoView(window.visualViewport ? { block: 'nearest' } : false);
   }
 
   function setKeyboard(open) {
@@ -607,7 +666,7 @@
     keyboardButton.setAttribute('aria-expanded', String(open));
     if (open) {
       textInput.focus({ preventScroll: true });
-      if (!full) requestAnimationFrame(() => textInput.scrollIntoView({ block: 'nearest' }));
+      if (!full) requestAnimationFrame(revealTextInput);
     }
     else textInput.blur();
     updatePanels();
@@ -625,6 +684,26 @@
     updatePanels();
   }
 
+  function setTrackpad(open) {
+    trackpadPanel.hidden = !open;
+    trackpadButton.setAttribute('aria-expanded', String(open));
+    if (!open) resetTrackpadGesture();
+    updatePanels();
+  }
+
+  function closePanels(except) {
+    const panels = [[drawer, setDrawer], [keyboard, setKeyboard], [speedPanel, setSpeedPanel], [trackpadPanel, setTrackpad]];
+    for (const [panel, setOpen] of panels) {
+      if (panel && panel !== except && !panel.hidden) setOpen(false);
+    }
+  }
+
+  function togglePanel(panel, setOpen) {
+    const open = panel.hidden;
+    if (open) closePanels(panel);
+    setOpen(open);
+  }
+
   function setSettings(open) {
     const label = (open ? 'Hide' : 'Show') + ' Live Screen controls';
     settingsButton.setAttribute('aria-label', label);
@@ -632,40 +711,45 @@
     settingsButton.title = settingsArea ? label + ' · Drag to move' : label;
     if (!open && viewer.contains(document.activeElement)) settingsButton.focus({ preventScroll: true });
     toolbar.hidden = !open;
-    if (!open) {
-      if (!drawer.hidden) setDrawer(false);
-      if (!keyboard.hidden) setKeyboard(false);
-      if (!speedPanel.hidden) setSpeedPanel(false);
-    }
+    if (!open) closePanels();
+    updateViewport();
   }
 
   function moveGear(x, y) {
     gearPosition.x = clamp(x, 0, 1);
     gearPosition.y = clamp(y, 0, 1);
-    settingsArea?.style.setProperty('--live-gear-x', gearPosition.x);
-    settingsArea?.style.setProperty('--live-gear-y', gearPosition.y);
+    positionGear();
+  }
+
+  function positionGear() {
+    if (!settingsArea || viewer.hidden) return;
+    const width = Math.max(0, settingsArea.clientWidth - settingsButton.offsetWidth);
+    const height = Math.max(0, settingsArea.clientHeight - settingsButton.offsetHeight);
+    settingsButton.style.setProperty('--live-gear-left', Math.round(width * gearPosition.x) + 'px');
+    settingsButton.style.setProperty('--live-gear-top', Math.round(height * gearPosition.y) + 'px');
   }
 
   function saveGearPosition() {
     try {
       localStorage.setItem('remoteDeckSettingsPosition', JSON.stringify(gearPosition));
-    } catch { /* Keep the location for this session. */ }
+    } catch (error) { /* Keep the location for this session. */ }
   }
 
   function finishGearDrag(event) {
-    if (gearDrag?.id !== event.pointerId) return;
+    if (!gearDrag || gearDrag.id !== event.pointerId) return;
     event.stopPropagation();
+    const tap = !nativePointers && !gearDrag.moved && event.type === 'pointerup';
     if (gearDrag.moved) {
-      suppressGearClick = event.type === 'pointerup';
+      suppressGearClick = nativePointers && event.type === 'pointerup';
       saveGearPosition();
     }
     gearDrag = null;
     settingsButton.classList.remove('is-dragging');
+    if (tap) settingsButton.click();
   }
 
   if (settingsArea) {
-    moveGear(gearPosition.x, gearPosition.y);
-    settingsButton.addEventListener('pointerdown', event => {
+    onPointer(settingsButton, 'pointerdown', event => {
       event.stopPropagation();
       if (event.button !== 0 || gearDrag) return;
       cancelGesture();
@@ -673,10 +757,10 @@
       const bounds = settingsButton.getBoundingClientRect();
       const start = pointOf(event);
       gearDrag = { id: event.pointerId, start, offsetX: start.x - bounds.left, offsetY: start.y - bounds.top };
-      settingsButton.setPointerCapture(event.pointerId);
+      if (nativePointers) settingsButton.setPointerCapture(event.pointerId);
     });
-    settingsButton.addEventListener('pointermove', event => {
-      if (gearDrag?.id !== event.pointerId) return;
+    onPointer(settingsButton, 'pointermove', event => {
+      if (!gearDrag || gearDrag.id !== event.pointerId) return;
       event.stopPropagation();
       if (!gearDrag.moved && distance(gearDrag.start, pointOf(event)) < dragThreshold) return;
       gearDrag.moved = true;
@@ -688,7 +772,7 @@
         height > 0 ? (event.clientY - area.top - gearDrag.offsetY) / height : gearPosition.y);
     });
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-      settingsButton.addEventListener(type, finishGearDrag);
+      onPointer(settingsButton, type, finishGearDrag);
     }
     settingsButton.addEventListener('keydown', event => {
       const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
@@ -701,22 +785,21 @@
 
   function updateViewport() {
     const visual = window.visualViewport;
-    if (visual) {
-      viewer.style.setProperty('--live-vw', visual.width + 'px');
-      viewer.style.setProperty('--live-vh', visual.height + 'px');
-      viewer.style.setProperty('--live-top', visual.offsetTop + 'px');
-      viewer.style.setProperty('--live-left', visual.offsetLeft + 'px');
-    }
+    viewer.style.setProperty('--live-vw', (visual ? visual.width : window.innerWidth) + 'px');
+    viewer.style.setProperty('--live-vh', (visual ? visual.height : window.innerHeight) + 'px');
+    viewer.style.setProperty('--live-top', (visual ? visual.offsetTop : 0) + 'px');
+    viewer.style.setProperty('--live-left', (visual ? visual.offsetLeft : 0) + 'px');
+    positionGear();
     paintSoon();
     scheduleSettings();
   }
 
-  const fullElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const fullElement = () => document.fullscreenElement || document.webkitFullscreenElement || document.webkitCurrentFullScreenElement;
   const fullscreenRoot = document.documentElement;
 
   function enableFallbackBack() {
-    if (full && !history.state?.[historyKey])
-      history.pushState({ ...history.state, [historyKey]: true }, '');
+    if (full && !(history.state && history.state[historyKey]))
+      history.pushState(Object.assign({}, history.state, { [historyKey]: true }), '');
   }
 
   function updateFullscreenButton() {
@@ -736,13 +819,22 @@
     rotateButton.hidden = find('live-off').hidden = false;
     setSettings(false);
     updateViewport();
-    const request = fullscreenRoot.requestFullscreen || fullscreenRoot.webkitRequestFullscreen;
+    const request = fullscreenRoot.requestFullscreen || fullscreenRoot.webkitRequestFullscreen || fullscreenRoot.webkitRequestFullScreen;
     if (!request) { enableFallbackBack(); return; }
     try {
       const result = request.call(fullscreenRoot);
-      if (result?.catch) result.catch(enableFallbackBack);
+      if (result && result.catch) result.catch(enableFallbackBack);
       else setTimeout(() => { if (!fullElement()) enableFallbackBack(); }, 300);
-    } catch { enableFallbackBack(); }
+    } catch (error) { enableFallbackBack(); }
+  }
+
+  function exitBrowserFullscreen() {
+    const exit = document.exitFullscreen || document.webkitExitFullscreen || document.webkitCancelFullScreen;
+    if (!exit) return;
+    try {
+      const result = exit.call(document);
+      if (result && result.catch) result.catch(() => {});
+    } catch (error) { /* The browser may already be exiting. */ }
   }
 
   function exitFullScreen(fromHistory = false) {
@@ -756,18 +848,16 @@
     rotateButton.hidden = find('live-off').hidden = true;
     setSettings(false);
     if (fullElement() === fullscreenRoot) {
-      const exit = document.exitFullscreen || document.webkitExitFullscreen;
-      try { exit?.call(document)?.catch(() => {}); } catch { /* The browser may already be exiting. */ }
+      exitBrowserFullscreen();
     }
-    if (!fromHistory && history.state?.[historyKey]) history.back();
+    if (!fromHistory && history.state && history.state[historyKey]) history.back();
     updateViewport();
   }
 
   function fullScreenChanged() {
     if (fullElement() === fullscreenRoot) {
       if (!full) {
-        const exit = document.exitFullscreen || document.webkitExitFullscreen;
-        exit?.call(document)?.catch(() => {});
+        exitBrowserFullscreen();
         return;
       }
       nativeFull = true;
@@ -805,7 +895,7 @@
     updateZoomControls();
     updateViewport();
   });
-  lockButton?.addEventListener('click', () => {
+  if (lockButton) lockButton.addEventListener('click', () => {
     cancelGesture();
     setViewLocked(!viewLocked);
   });
@@ -817,7 +907,7 @@
     updatePickerHint(frameRate);
     frameRate.addEventListener('change', () => {
       updatePickerHint(frameRate);
-      try { localStorage.setItem('remoteDeckFrameRate', frameRate.value); } catch { /* Keep using the current setting. */ }
+      try { localStorage.setItem('remoteDeckFrameRate', frameRate.value); } catch (error) { /* Keep using the current setting. */ }
       updateSettings();
     });
   }
@@ -833,24 +923,13 @@
     watchStream(connection);
     updateSettings();
   });
-  speedButton.addEventListener('click', () => {
-    if (speedPanel.hidden) {
-      setDrawer(false);
-      setKeyboard(false);
-    }
-    setSpeedPanel(speedPanel.hidden);
-  });
+  speedButton.addEventListener('click', () => togglePanel(speedPanel, setSpeedPanel));
   speed.addEventListener('input', () => {
-    try { localStorage.setItem('remoteDeckTouchSpeed', speed.value); } catch { /* Keep using the current setting. */ }
+    try { localStorage.setItem('remoteDeckTouchSpeed', speed.value); } catch (error) { /* Keep using the current setting. */ }
   });
-  controlsButton.addEventListener('click', () => {
-    if (drawer.hidden) { setKeyboard(false); setSpeedPanel(false); }
-    setDrawer(drawer.hidden);
-  });
-  keyboardButton.addEventListener('click', () => {
-    if (keyboard.hidden) { setDrawer(false); setSpeedPanel(false); }
-    setKeyboard(keyboard.hidden);
-  });
+  controlsButton.addEventListener('click', () => togglePanel(drawer, setDrawer));
+  keyboardButton.addEventListener('click', () => togglePanel(keyboard, setKeyboard));
+  if (trackpadButton) trackpadButton.addEventListener('click', () => togglePanel(trackpadPanel, setTrackpad));
   find('live-hide-keyboard').addEventListener('click', () => setKeyboard(false));
   keyboard.addEventListener('submit', event => {
     event.preventDefault();
@@ -860,18 +939,20 @@
   document.addEventListener('fullscreenchange', fullScreenChanged);
   document.addEventListener('webkitfullscreenchange', fullScreenChanged);
   document.addEventListener('keydown', event => { if (full && event.key === 'Escape') exitFullScreen(); });
-  window.addEventListener('popstate', event => { if (full && !event.state?.[historyKey]) exitFullScreen(true); });
+  window.addEventListener('popstate', event => { if (full && !(event.state && event.state[historyKey])) exitFullScreen(true); });
   window.addEventListener('resize', updateViewport);
-  window.visualViewport?.addEventListener('resize', () => {
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => {
     updateViewport();
     if (!full && !keyboard.hidden && document.activeElement === textInput)
-      requestAnimationFrame(() => textInput.scrollIntoView({ block: 'nearest' }));
+      requestAnimationFrame(revealTextInput);
   });
-  orientation.addEventListener?.('change', () => {
+  function orientationChanged() {
     cancelGesture();
     updateViewport();
-  });
-  new ResizeObserver(updateViewport).observe(surface);
+  }
+  if (orientation.addEventListener) orientation.addEventListener('change', orientationChanged);
+  else if (orientation.addListener) orientation.addListener(orientationChanged);
+  if (window.ResizeObserver) new ResizeObserver(updateViewport).observe(surface);
   document.addEventListener('remotedeck-control-session', event => {
     toggle.disabled = !event.detail;
     if (!event.detail) stop('The remote connection was lost.');

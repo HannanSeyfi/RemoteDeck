@@ -41,7 +41,7 @@
 
   async function errorText(response, fallback) {
     try { return (await response.json()).error || fallback; }
-    catch { return fallback; }
+    catch (error) { return fallback; }
   }
 
   async function refresh() {
@@ -49,12 +49,12 @@
     polling = true;
     clearTimeout(pollTimer);
     try {
-      const response = await fetch('/api/files', { cache: 'no-store' });
+      const response = await fetch('/api/files', { cache: 'no-store', credentials: 'same-origin' });
       if (!response.ok) {
         $('#repair-device').hidden = response.status !== 401;
         if (response.status === 401 || response.status === 503) {
           $('#choose-files').disabled = true;
-          shared.replaceChildren(); sharedSignature = null;
+          shared.textContent = ''; sharedSignature = null;
           $('#shared-empty').hidden = false;
           $('#file-count').hidden = true;
         }
@@ -84,7 +84,7 @@
     const signature = JSON.stringify(files);
     if (signature === sharedSignature) return;
     sharedSignature = signature;
-    shared.replaceChildren();
+    shared.textContent = '';
     for (const file of files) {
       const row = document.createElement('li'); row.className = 'file-row';
       const info = document.createElement('div'); info.className = 'file-info';
@@ -102,7 +102,7 @@
       dismiss.addEventListener('click', async () => {
         dismiss.disabled = true;
         try {
-          const response = await fetch(`/api/files/${encodeURIComponent(file.id)}`, { method: 'DELETE', headers: { 'X-RemoteDeck-Request': '1' } });
+          const response = await fetch(`/api/files/${encodeURIComponent(file.id)}`, { method: 'DELETE', credentials: 'same-origin', headers: { 'X-RemoteDeck-Request': '1' } });
           if (!response.ok && response.status !== 404) throw new Error(await errorText(response, 'Could not dismiss this file.'));
           message.textContent = `${file.name} removed from shared files.`;
           await refresh();
@@ -134,7 +134,7 @@
   function enqueue(fileList) {
     if ($('#choose-files').disabled) return;
     let rejected = 0;
-    for (const file of fileList) {
+    for (const file of Array.from(fileList)) {
       if (jobs.length >= 100) { rejected++; continue; }
       const row = document.createElement('li'); row.className = 'file-row';
       const info = document.createElement('div'); info.className = 'file-info';
@@ -146,7 +146,7 @@
       const tooLarge = file.size > maxFileBytes;
       const job = { file, row, meta, progress, action, state: tooLarge ? 'failed' : 'queued', detail: tooLarge ? 'Too large. Maximum 10 GB per file.' : `${formatBytes(file.size)} · Queued`, xhr: null };
       action.addEventListener('click', () => {
-        if (job.state === 'uploading') job.xhr?.abort();
+        if (job.state === 'uploading') { if (job.xhr) job.xhr.abort(); }
         else if (job.state === 'queued') { job.state = 'canceled'; job.detail = 'Canceled'; renderJob(job); }
         else if (job.file.size <= maxFileBytes) { job.state = 'queued'; job.detail = `${formatBytes(file.size)} · Queued`; renderJob(job); pump(); }
       });
@@ -178,7 +178,7 @@
       };
       xhr.addEventListener('load', () => {
         let data = {};
-        try { data = JSON.parse(xhr.responseText); } catch { /* Fall back to the HTTP error. */ }
+        try { data = JSON.parse(xhr.responseText); } catch (error) { /* Fall back to the HTTP error. */ }
         if (xhr.status === 200 && typeof data.name === 'string') {
           finish('done', `Sent · ${formatBytes(job.file.size)} · Saved as ${data.name}`);
           message.textContent = `${job.file.name} saved on the laptop.`;
@@ -187,7 +187,7 @@
       xhr.addEventListener('error', () => finish('failed', 'Connection lost. Check your Wi-Fi, then tap Retry.'));
       xhr.addEventListener('abort', () => finish('canceled', 'Canceled'));
       try { xhr.send(job.file); }
-      catch { finish('failed', 'Could not read this file. Choose it again or tap Retry.'); }
+      catch (error) { finish('failed', 'Could not read this file. Choose it again or tap Retry.'); }
     });
   }
 

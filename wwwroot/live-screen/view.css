@@ -1,5 +1,16 @@
 #touchpad[hidden], #pointer-speed[hidden], #live-view [hidden] { display: none; }
 
+#control-connection-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+  color: #bbc4d4;
+  font-size: .88rem;
+}
+
+#take-control { width: auto; flex: none; margin-left: 12px; }
+
 .live-switch {
   display: flex;
   align-items: center;
@@ -28,8 +39,9 @@
 
 #live-surface {
   position: relative;
-  height: clamp(190px, 45vh, 460px);
-  min-height: 0;
+  height: 45vh;
+  min-height: 190px;
+  max-height: 460px;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -40,9 +52,13 @@
 
 #live-status {
   position: absolute;
-  inset: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
   display: grid;
-  place-items: center;
+  align-items: center;
+  justify-items: center;
   padding: 20px;
   background: #0d0f13c9;
   color: #e0e7f2;
@@ -54,12 +70,13 @@
 #live-settings {
   position: absolute;
   z-index: 2;
-  inset-block-start: 8px;
-  inset-inline-end: 8px;
+  top: 8px;
+  right: 8px;
   width: 44px;
   height: 44px;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 0;
   border: 1px solid #c8d5e14d;
   border-radius: 12px;
@@ -74,14 +91,17 @@
 #live-settings-area {
   position: absolute;
   z-index: 2;
-  inset: 8px;
+  top: 8px;
+  right: 8px;
+  bottom: 8px;
+  left: 8px;
   pointer-events: none;
 }
 
 #live-settings-area #live-settings {
-  inset: auto;
-  top: calc(var(--live-gear-y, 0) * max(0px, 100% - 44px));
-  left: calc(var(--live-gear-x, 1) * max(0px, 100% - 44px));
+  top: var(--live-gear-top, 0px);
+  right: auto;
+  left: var(--live-gear-left, calc(100% - 44px));
   pointer-events: auto;
   touch-action: none;
   cursor: grab;
@@ -115,10 +135,12 @@
 
 #live-toolbar.live-icon-toolbar { gap: 2px; padding: 3px 6px; }
 
-#live-toolbar.live-icon-toolbar :is(.live-tool, .live-picker):not([hidden]) {
+#live-toolbar.live-icon-toolbar .live-tool:not([hidden]),
+#live-toolbar.live-icon-toolbar .live-picker:not([hidden]) {
   position: relative;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   flex: 0 0 44px;
   width: 44px;
   height: 44px;
@@ -130,20 +152,27 @@
   cursor: pointer;
 }
 
-#live-toolbar.live-icon-toolbar :is(.live-tool:hover, .live-picker:hover) { background: #252e3d; }
-#live-toolbar.live-icon-toolbar .live-tool:is([aria-pressed="true"], [aria-expanded="true"]) {
+#live-toolbar.live-icon-toolbar .live-tool:hover,
+#live-toolbar.live-icon-toolbar .live-picker:hover { background: #252e3d; }
+#live-toolbar.live-icon-toolbar .live-tool[aria-pressed="true"],
+#live-toolbar.live-icon-toolbar .live-tool[aria-expanded="true"] {
   border-color: #567faa;
   background: #17365b;
   color: #eef6ff;
 }
 
-#live-toolbar .live-tool:focus-visible,
 #live-toolbar .live-picker:focus-within {
   outline: 2px solid #88b9ff;
   outline-offset: -2px;
 }
 
-#live-toolbar :is(.live-tool, .live-picker) svg {
+#live-toolbar .live-tool:focus-visible {
+  outline: 2px solid #88b9ff;
+  outline-offset: -2px;
+}
+
+#live-toolbar .live-tool svg,
+#live-toolbar .live-picker svg {
   display: block;
   width: 21px;
   height: 21px;
@@ -177,7 +206,8 @@
 
 #live-toolbar .live-picker select {
   position: absolute;
-  inset: 0;
+  top: 0;
+  left: 0;
   width: 100%;
   max-width: none;
   height: 100%;
@@ -195,9 +225,46 @@
   font-size: .86rem;
 }
 #live-speed-panel input { min-width: 32px; padding: 8px 0; accent-color: #6ba6f3; }
-#live-display { max-width: min(42vw, 190px); text-overflow: ellipsis; }
-#live-drawer { overflow: auto; padding: 0 10px 10px; max-height: 34dvh; }
+#live-display { max-width: 190px; max-width: min(42vw, 190px); text-overflow: ellipsis; }
+#live-drawer { overflow: auto; padding: 0 10px 10px; max-height: 34vh; max-height: 34dvh; }
+
+#live-trackpad-panel {
+  flex: none;
+  padding: 6px 8px;
+  background: #171b23;
+}
+
+#live-trackpad-panel #touchpad {
+  height: 17vh;
+  min-height: 84px;
+  max-height: 146px;
+  gap: 4px;
+  border-radius: 12px;
+  font-size: .88rem;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+}
+
+#live-trackpad-panel #touchpad small { font-size: .75rem; line-height: 1.4; }
+#live-trackpad-panel .slider {
+  display: flex;
+  align-items: center;
+  margin: 4px 2px 0;
+  font-size: .8rem;
+  white-space: nowrap;
+}
+
+#live-trackpad-panel .slider input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  margin-left: 10px;
+  padding: 4px 0;
+}
+
 #live-view.live-typing:not(.is-fullscreen) #live-surface {
+  min-height: 88px;
+  height: 38vh;
   height: clamp(88px, calc(var(--live-vh, 100dvh) - 112px), 38vh);
 }
 
@@ -209,24 +276,24 @@ body.live-fullscreen { overflow: hidden; }
   left: var(--live-left, 0px);
   width: 100vw;
   height: 100vh;
-  width: var(--live-vw, 100dvw);
-  height: var(--live-vh, 100dvh);
+  width: var(--live-vw, 100vw);
+  height: var(--live-vh, 100vh);
   box-sizing: border-box;
   border: 0;
   border-radius: 0;
   overscroll-behavior: contain;
 }
 
-#live-view.is-fullscreen #live-surface { height: auto; flex: 1; }
+#live-view.is-fullscreen #live-surface { height: auto; min-height: 0; max-height: none; flex: 1; }
 #live-view.is-fullscreen > #live-settings {
-  inset-block-start: calc(8px + env(safe-area-inset-top));
-  inset-inline-end: calc(8px + env(safe-area-inset-right));
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
 }
 #live-view.is-fullscreen #live-settings-area {
-  inset-block-start: calc(8px + env(safe-area-inset-top));
-  inset-block-end: calc(8px + env(safe-area-inset-bottom));
-  inset-inline-start: calc(8px + env(safe-area-inset-left));
-  inset-inline-end: calc(8px + env(safe-area-inset-right));
+  top: calc(8px + env(safe-area-inset-top, 0px));
+  right: calc(8px + env(safe-area-inset-right, 0px));
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  left: calc(8px + env(safe-area-inset-left, 0px));
 }
 #live-view.is-fullscreen #live-toolbar {
   background: #171b23e8;
@@ -237,4 +304,10 @@ body.live-fullscreen { overflow: hidden; }
 #live-view.is-fullscreen #live-type {
   padding-inline: max(7px, env(safe-area-inset-left), env(safe-area-inset-right));
   padding-bottom: max(7px, env(safe-area-inset-bottom));
+}
+
+#live-view.is-fullscreen #live-trackpad-panel {
+  padding-left: calc(8px + env(safe-area-inset-left, 0px));
+  padding-right: calc(8px + env(safe-area-inset-right, 0px));
+  padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
 }

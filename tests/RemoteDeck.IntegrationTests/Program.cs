@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -35,6 +36,12 @@ builder.Services.AddSingleton(state);
 builder.Services.AddSingleton(options);
 builder.Services.AddSingleton<FileTransferService>();
 builder.Services.AddHostedService(services => services.GetRequiredService<FileTransferService>());
+if (!serve)
+{
+    builder.Services.AddSingleton<SocketTickets>();
+    builder.Services.AddSingleton<LiveScreenService>();
+    builder.Services.AddSingleton<WindowsInputService>();
+}
 await using var app = builder.Build();
 app.Use(async (context, next) =>
 {
@@ -43,6 +50,11 @@ app.Use(async (context, next) =>
     await next();
 });
 app.UseDefaultFiles(); app.UseStaticFiles();
+if (!serve)
+{
+    app.UseWebSockets();
+    app.MapRemoteControl();
+}
 app.MapFileTransfers();
 app.MapGet("/api/status", (HttpContext context) => Results.Ok(new { paired = pairing.IsValid(context.Request.Cookies["rd_token"]), computerName = "RemoteDeck test laptop", enabled = true, fileTransfersEnabled = state.FileTransfersEnabled }));
 // This test server never injects input or touches the user's pairing data.
@@ -79,6 +91,78 @@ async Task ExpectTransferError(Func<Task> action, int status, string description
     catch (TransferException error) { Check(error.StatusCode == status, description); }
 }
 
+async Task VerifyControlConnections()
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+    var cancellation = timeout.Token;
+    var control = new UriBuilder(address) { Scheme = "ws", Path = "/ws" }.Uri;
+
+    async Task<string> GetTicket(HttpClient sender, Guid? session = null, bool takeControl = false)
+    {
+        using var response = await sender.PostAsJsonAsync("/api/socket-ticket", new { session, takeControl }, cancellation);
+        response.EnsureSuccessStatusCode();
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellation));
+        return body.RootElement.GetProperty("protocol").GetString()!;
+    }
+
+    ClientWebSocket OpenClient(string? protocol, string? origin = null)
+    {
+        var socket = new ClientWebSocket();
+        socket.Options.CollectHttpResponseDetails = true;
+        socket.Options.SetRequestHeader("Origin", origin ?? address);
+        if (protocol is not null) socket.Options.AddSubProtocol(protocol);
+        return socket;
+    }
+
+    async Task CheckRejected(string? protocol, HttpStatusCode status, string description, string? origin = null)
+    {
+        using var socket = OpenClient(protocol, origin);
+        try
+        {
+            await socket.ConnectAsync(control, cancellation);
+            Check(false, description);
+        }
+        catch (WebSocketException) { Check(socket.HttpStatusCode == status, description); }
+    }
+
+    async Task<Guid> ReadSession(ClientWebSocket socket)
+    {
+        var buffer = new byte[256];
+        var result = await socket.ReceiveAsync(buffer.AsMemory(), cancellation);
+        using var data = JsonDocument.Parse(buffer.AsMemory(0, result.Count));
+        return data.RootElement.GetProperty("id").GetGuid();
+    }
+
+    using var unpaired = new HttpClient { BaseAddress = client.BaseAddress };
+    unpaired.DefaultRequestHeaders.Add("X-RemoteDeck-Request", "1");
+    using var unauthorized = await unpaired.PostAsJsonAsync("/api/socket-ticket", new { }, cancellation);
+    Check(unauthorized.StatusCode == HttpStatusCode.Unauthorized, "An unpaired device cannot obtain a WebSocket ticket");
+    await CheckRejected(null, HttpStatusCode.Unauthorized, "A cookie-free WebSocket needs a ticket");
+
+    var ticket = await GetTicket(client);
+    await CheckRejected(ticket, HttpStatusCode.Forbidden, "A ticket cannot be used from a different browser origin", "https://untrusted.example");
+    using var first = OpenClient(ticket);
+    await first.ConnectAsync(control, cancellation);
+    var firstSession = await ReadSession(first);
+    Check(first.SubProtocol == ticket, "A paired device can connect when Safari omits the WebSocket cookie");
+    await CheckRejected(ticket, HttpStatusCode.Unauthorized, "A WebSocket ticket can be used only once");
+
+    using var busy = await otherClient.PostAsJsonAsync("/api/socket-ticket", new { }, cancellation);
+    Check(busy.StatusCode == HttpStatusCode.Conflict, "Another paired device sees that the controller is occupied");
+    using var wrongOwner = await otherClient.PostAsJsonAsync("/api/socket-ticket", new { session = firstSession }, cancellation);
+    Check(wrongOwner.StatusCode == HttpStatusCode.Conflict, "A device cannot obtain a Live Screen ticket for another controller");
+    var liveTicket = await GetTicket(client, firstSession);
+    await CheckRejected(liveTicket, HttpStatusCode.Unauthorized, "A Live Screen ticket cannot be used for remote input");
+
+    using var second = OpenClient(await GetTicket(otherClient, takeControl: true));
+    await second.ConnectAsync(control, cancellation);
+    var secondSession = await ReadSession(second);
+    Check(secondSession != firstSession, "Taking control opens a new controller without the WebSocket cookie");
+    using var retired = await client.PostAsJsonAsync("/api/socket-ticket", new { session = firstSession }, cancellation);
+    Check(retired.StatusCode == HttpStatusCode.Conflict, "The previous controller can no longer request Live Screen");
+    await second.CloseAsync(WebSocketCloseStatus.NormalClosure, "", cancellation);
+}
+
 if (serve)
 {
     var source = Path.Combine(testDirectory, "Laptop notes.txt");
@@ -105,6 +189,7 @@ if (serve)
 
 try
 {
+    await VerifyControlConnections();
     using var anonymous = new HttpClient { BaseAddress = client.BaseAddress };
     Check((await anonymous.GetAsync("/api/files")).StatusCode == HttpStatusCode.Unauthorized, "Unpaired clients cannot list files");
     Check((await Upload("blocked.txt", [1], anonymous)).StatusCode == HttpStatusCode.Unauthorized, "Unpaired clients cannot upload");

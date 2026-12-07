@@ -6,12 +6,12 @@
   <title>RemoteDeck</title>
   <link rel="icon" type="image/png" href="/icon.png">
   <link rel="apple-touch-icon" href="/icon.png">
-  <link rel="stylesheet" href="/styles.css?v=4">
+  <link rel="stylesheet" href="/styles.css?v=5">
   <link rel="stylesheet" href="/files.css?v=3">
-  <link rel="stylesheet" href="/live-screen/view.css?v=2">
-  <script src="/app.js?v=5" defer></script>
-  <script src="/files.js?v=3" defer></script>
-  <script src="/live-screen/view.js?v=5" defer></script>
+  <link rel="stylesheet" href="/live-screen/view.css?v=5">
+  <script src="/app.js?v=8" defer></script>
+  <script src="/files.js?v=4" defer></script>
+  <script src="/live-screen/view.js?v=8" defer></script>
 </head>
 <body>
 <main>
@@ -35,6 +35,10 @@
       <button id="files-tab" role="tab" aria-selected="false" aria-controls="files" tabindex="-1">Files <span id="file-count" class="count" hidden>0</span></button>
     </nav>
     <section id="controls" role="tabpanel" aria-labelledby="control-tab">
+      <div id="control-connection-note" hidden>
+        <span id="control-connection-message" role="status"></span>
+        <button id="take-control" type="button" hidden>Take Control</button>
+      </div>
       <div class="live-switch">
         <button id="live-toggle" type="button" aria-controls="live-view" aria-pressed="false" disabled>Live Screen</button>
         <span id="live-notice" role="status"></span>
@@ -76,6 +80,9 @@
           <button id="live-keyboard" class="live-tool" type="button" aria-label="Keyboard" title="Keyboard" aria-expanded="false" aria-controls="live-type">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5.5" width="19" height="13" rx="2"/><path d="M6 9.5h.01m4 0h.01m4 0h.01m4 0h.01M6 14.5h.01m3.5 0h5m3.5 0h.01"/></svg>
           </button>
+          <button id="live-trackpad" class="live-tool" type="button" aria-label="Trackpad" title="Trackpad" aria-expanded="false" aria-controls="live-trackpad-panel">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 15h18m-9 0v5"/></svg>
+          </button>
           <button id="live-controls" class="live-tool" type="button" aria-label="Controls" title="Controls" aria-expanded="false" aria-controls="live-drawer">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1.2"/><rect x="14" y="4" width="6" height="6" rx="1.2"/><rect x="4" y="14" width="6" height="6" rx="1.2"/><rect x="14" y="14" width="6" height="6" rx="1.2"/></svg>
           </button>
@@ -109,6 +116,7 @@
           <span aria-hidden="true">Fast</span>
         </div>
         <div id="live-drawer" hidden></div>
+        <div id="live-trackpad-panel" hidden></div>
         <form id="live-type" hidden>
           <input id="live-text" type="text" maxlength="1000" aria-label="Text to type on the laptop" placeholder="Type on laptop" enterkeyhint="send" autocomplete="off">
           <button type="submit">Send</button>

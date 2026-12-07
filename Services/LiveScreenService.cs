@@ -7,10 +7,11 @@ using Microsoft.AspNetCore.Connections;
 
 namespace RemoteDeck;
 
-public sealed class LiveScreenService(PairingService pairing, RemoteDeckState state, ILogger<LiveScreenService> logger)
+public sealed class LiveScreenService(PairingService pairing, RemoteDeckState state, SocketTickets tickets, ILogger<LiveScreenService> logger)
 {
     private readonly object _gate = new();
     private LiveScreenController? _controller;
+    private Action? _abortController;
     private CancellationTokenSource? _stream;
     private ScreenPointerTarget? _pointerTarget;
 
@@ -19,9 +20,33 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
         get { lock (_gate) return _stream is { IsCancellationRequested: false } ? _controller?.Device.Name : null; }
     }
 
-    public LiveScreenController Connect(PairedDevice device)
+    public Guid? ControllerId
     {
-        lock (_gate) return _controller = new LiveScreenController(Guid.NewGuid(), device);
+        get { lock (_gate) return _controller?.Id; }
+    }
+
+    public bool OwnsController(string deviceId, Guid session)
+    {
+        lock (_gate) return _controller?.Id == session && _controller.Device.Id == deviceId;
+    }
+
+    public LiveScreenController Connect(PairedDevice device, Action abortController)
+    {
+        lock (_gate)
+        {
+            _abortController = abortController;
+            return _controller = new LiveScreenController(Guid.NewGuid(), device);
+        }
+    }
+
+    public bool AbortController(Guid expectedId)
+    {
+        lock (_gate)
+        {
+            if (_controller?.Id != expectedId || _abortController is null) return false;
+            _abortController();
+            return true;
+        }
     }
 
     public void Disconnect(LiveScreenController controller)
@@ -31,6 +56,7 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
             if (_controller != controller) return;
             _stream?.Cancel();
             _controller = null;
+            _abortController = null;
         }
     }
 
@@ -64,10 +90,11 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
             return;
         }
 
-        var device = pairing.GetDevice(context.Request.Cookies["rd_token"]);
-        if (device is null) { context.Response.StatusCode = 401; return; }
         if (!state.Enabled) { context.Response.StatusCode = 503; return; }
         if (!Guid.TryParse(context.Request.Query["session"], out var id)) { context.Response.StatusCode = 400; return; }
+        var authorization = tickets.Authorize(context, id);
+        if (authorization is null) { context.Response.StatusCode = 401; return; }
+        var device = authorization.Device;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
         lock (_gate)
         {
@@ -83,7 +110,7 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
 
         try
         {
-            using var socket = await context.WebSockets.AcceptWebSocketAsync();
+            using var socket = await context.WebSockets.AcceptWebSocketAsync(authorization.Protocol);
             await StreamAsync(socket, device.Id, cancellation);
         }
         catch (Exception error) when (error is OperationCanceledException or WebSocketException or ConnectionAbortedException)
