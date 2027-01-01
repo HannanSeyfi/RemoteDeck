@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.Logging.Abstractions;
 using RemoteDeck;
+using NAudio.Wave;
 
 var serve = args.Contains("--serve");
 var root = new DirectoryInfo(AppContext.BaseDirectory);
@@ -114,12 +115,12 @@ async Task VerifyControlConnections()
         return socket;
     }
 
-    async Task CheckRejected(string? protocol, HttpStatusCode status, string description, string? origin = null)
+    async Task CheckRejected(string? protocol, HttpStatusCode status, string description, string? origin = null, Uri? endpoint = null)
     {
         using var socket = OpenClient(protocol, origin);
         try
         {
-            await socket.ConnectAsync(control, cancellation);
+            await socket.ConnectAsync(endpoint ?? control, cancellation);
             Check(false, description);
         }
         catch (WebSocketException) { Check(socket.HttpStatusCode == status, description); }
@@ -151,6 +152,36 @@ async Task VerifyControlConnections()
     Check(busy.StatusCode == HttpStatusCode.Conflict, "Another paired device sees that the controller is occupied");
     using var wrongOwner = await otherClient.PostAsJsonAsync("/api/socket-ticket", new { session = firstSession }, cancellation);
     Check(wrongOwner.StatusCode == HttpStatusCode.Conflict, "A device cannot obtain a Live Screen ticket for another controller");
+    var audio = new Uri(control, "/ws/live-audio?session=" + firstSession);
+    await CheckRejected(null, HttpStatusCode.Unauthorized, "Listening requires pairing", endpoint: audio);
+    await CheckRejected(await GetTicket(client, firstSession), HttpStatusCode.Conflict,
+        "A controller cannot listen without an active screen stream", endpoint: audio);
+    if (args.Contains("--audio"))
+    {
+        using var screen = OpenClient(await GetTicket(client, firstSession));
+        await screen.ConnectAsync(new Uri(control, "/ws/live-screen?session=" + firstSession), cancellation);
+        var buffer = new byte[65536];
+        WebSocketReceiveResult frame;
+        do
+        {
+            frame = await screen.ReceiveAsync(new ArraySegment<byte>(buffer), cancellation);
+        } while (frame.MessageType != WebSocketMessageType.Binary);
+        using var listener = OpenClient(await GetTicket(client, firstSession));
+        await listener.ConnectAsync(audio, cancellation);
+        var header = await listener.ReceiveAsync(buffer.AsMemory(), cancellation);
+        using var format = JsonDocument.Parse(buffer.AsSpan(0, header.Count).ToArray());
+        Check(format.RootElement.GetProperty("rate").GetInt32() > 0 &&
+              format.RootElement.GetProperty("channels").GetInt32() > 0, "Loopback reports the playback format");
+        // Loopback only emits packets while the output device is playing.
+        using var output = new WasapiOut();
+        output.Init(new SilenceProvider(new WaveFormat(48000, 16, 2)));
+        output.Play();
+        var packet = await listener.ReceiveAsync(buffer.AsMemory(), cancellation);
+        Check(packet.MessageType == WebSocketMessageType.Binary && packet.Count > 0 &&
+              packet.Count % (2 * format.RootElement.GetProperty("channels").GetInt32()) == 0,
+              "Windows playback reaches the paired viewer as complete PCM frames");
+        await listener.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "", cancellation);
+    }
     var liveTicket = await GetTicket(client, firstSession);
     await CheckRejected(liveTicket, HttpStatusCode.Unauthorized, "A Live Screen ticket cannot be used for remote input");
 

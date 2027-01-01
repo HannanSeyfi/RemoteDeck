@@ -35,6 +35,7 @@ public static class RemoteControlEndpoints
         });
 
         app.MapGet("/ws/live-screen", (HttpContext context, LiveScreenService live) => live.HandleAsync(context));
+        app.MapGet("/ws/live-audio", (HttpContext context, LiveScreenService live) => live.HandleAsync(context, audio: true));
         app.MapGet("/ws", async (HttpContext context, PairingService pairing, WindowsInputService input,
             RemoteDeckState state, LiveScreenService live, SocketTickets tickets) =>
         {

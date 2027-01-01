@@ -11,6 +11,10 @@
   const settingsArea = find('live-settings-area');
   const toolbar = find('live-toolbar');
   const fullscreenButton = find('live-fullscreen');
+  const soundButton = find('live-sound');
+  const volume = find('live-volume');
+  const audioError = find('live-audio-error');
+  let listening = null;
   const rotateButton = find('live-rotate');
   const fitButton = find('live-fit');
   const resetButton = find('live-reset');
@@ -94,6 +98,83 @@
     }, 1800);
   }
 
+  function stopListening(message = '') {
+    const previous = listening;
+    listening = null;
+    soundButton.setAttribute('aria-pressed', 'false');
+    volume.hidden = true;
+    audioError.textContent = message;
+    audioError.hidden = !message;
+    if (!previous) return;
+    if (previous.socket) previous.socket.close();
+    previous.context.close().catch(() => {});
+  }
+
+  function playPacket(player, data) {
+    const { context, gain, rate, channels } = player;
+    if (context.state !== 'running') return;
+    const samples = new Int16Array(data);
+    const frames = samples.length / channels;
+    const buffer = context.createBuffer(Math.min(2, channels), frames, rate);
+    for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+      const output = buffer.getChannelData(channel);
+      for (let i = 0; i < frames; i++) output[i] = samples[i * channels + channel] / 32768;
+    }
+    // Schedule adjacent packets together, dropping excess backlog after a network stall.
+    if (player.next > context.currentTime + .35) return;
+    if (player.next < context.currentTime) player.next = context.currentTime + .06;
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(gain);
+    source.start(player.next);
+    player.next += buffer.duration;
+  }
+
+  soundButton.addEventListener('click', async () => {
+    if (listening) return stopListening();
+    if (!connection || !ready) return;
+    const session = controlSessionId;
+    let player;
+    const failed = () => stopListening('Sound unavailable. Tap the speaker to retry.');
+    try {
+      const Audio = window.AudioContext || window.webkitAudioContext;
+      const context = new Audio();
+      player = { context, gain: context.createGain(), next: 0 };
+      listening = player;
+      player.gain.gain.value = volume.value / 100;
+      player.gain.connect(context.destination);
+      soundButton.setAttribute('aria-pressed', 'true');
+      volume.hidden = false;
+      audioError.hidden = true;
+      await context.resume();
+      if (listening !== player) return;
+      const ticket = await requestSocketProtocol(session);
+      if (listening !== player) return;
+      const socket = openRemoteSocket('/ws/live-audio?session=' + encodeURIComponent(session), ticket);
+      player.socket = socket;
+      socket.binaryType = 'arraybuffer';
+      socket.onmessage = event => {
+        if (listening !== player) return;
+        try {
+          if (typeof event.data === 'string') {
+            const format = JSON.parse(event.data);
+            player.rate = format.rate;
+            player.channels = format.channels;
+          } else playPacket(player, event.data);
+        } catch (error) { failed(); }
+      };
+      socket.onclose = () => {
+        if (listening === player) failed();
+      };
+    } catch (error) {
+      if (!player || listening === player) failed();
+    }
+  });
+
+  volume.addEventListener('input', () => {
+    if (listening) listening.gain.gain.value = volume.value / 100;
+  });
+
   async function start() {
     if (!controlSessionId || connection || openingStream) return;
     const session = controlSessionId;
@@ -130,6 +211,8 @@
     activeConnection.addEventListener('message', async event => {
       if (connection !== activeConnection) return;
       if (event.data === 'paused') {
+        stopListening();
+        soundButton.disabled = true;
         clearTimeout(frameTimer);
         ready = false;
         cancelGesture();
@@ -150,6 +233,7 @@
         if (connection !== activeConnection) return;
         if (generation && generation === activeGeneration) {
           ready = true;
+          soundButton.disabled = false;
           showStatus('');
           watchStream(activeConnection);
         }
@@ -169,6 +253,8 @@
 
   function stop(message = '') {
     if (!connection) return;
+    stopListening();
+    soundButton.disabled = true;
     const oldConnection = connection;
     connection = null;
     cancelGesture();

@@ -9,12 +9,15 @@
     <RootNamespace>RemoteDeck</RootNamespace>
     <ApplicationIcon>Assets\RemoteDeck.ico</ApplicationIcon>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
-    <Version>1.2.3</Version>
+    <Version>1.2.4</Version>
   </PropertyGroup>
   <ItemGroup>
     <Content Update="wwwroot\**" CopyToOutputDirectory="PreserveNewest" />
     <Compile Remove="tests\**\*.cs" />
-    <Content Remove="tests\**;artifacts\**" />
+    <Content Remove="tests\**;artifacts\**;publish\**" />
     <None Remove="artifacts\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
   </ItemGroup>
 </Project>

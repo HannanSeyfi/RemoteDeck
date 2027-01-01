@@ -311,3 +311,7 @@ body.live-fullscreen { overflow: hidden; }
   padding-right: calc(8px + env(safe-area-inset-right, 0px));
   padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px));
 }
+
+#live-volume { width: 112px; height: 40px; padding: 0; margin: 0 6px; accent-color: #79b5ff; }
+#live-audio-error { color: #fca5a5; font-size: .82rem; }
+#live-sound:disabled { opacity: .45; }

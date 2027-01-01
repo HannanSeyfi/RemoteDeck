@@ -29,6 +29,8 @@ The process must run in the signed-in interactive Windows session. It is deliber
 
 Open **Remote control** on a paired Android phone or iPad on the same Wi-Fi and tap **Live Screen**. The primary Windows display replaces the trackpad. Tap **Live Screen** again, or use the power icon in full screen, to stop streaming and return to the trackpad.
 
+Open the gear menu and tap the speaker beside **Full Screen** to hear the default Windows playback device. The slider adjusts volume on the listening device. The Media buttons still change laptop volume. Tap the speaker again to stop. Listening starts off each session and stops when the screen locks or sharing ends.
+
 ### Touch gestures
 
 | Gesture | Result |

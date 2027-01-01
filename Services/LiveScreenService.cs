@@ -13,6 +13,7 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
     private LiveScreenController? _controller;
     private Action? _abortController;
     private CancellationTokenSource? _stream;
+    private CancellationTokenSource? _audio;
     private ScreenPointerTarget? _pointerTarget;
 
     public string? SharingWith
@@ -80,7 +81,7 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
         }
     }
 
-    public async Task HandleAsync(HttpContext context)
+    public async Task HandleAsync(HttpContext context, bool audio = false)
     {
         if (!context.WebSockets.IsWebSocketRequest) { context.Response.StatusCode = 400; return; }
         var expected = $"{context.Request.Scheme}://{context.Request.Host}";
@@ -96,6 +97,7 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
         if (authorization is null) { context.Response.StatusCode = 401; return; }
         var device = authorization.Device;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+        CancellationTokenRegistration streamRegistration = default;
         lock (_gate)
         {
             if (_controller?.Id != id || _controller.Device.Id != device.Id)
@@ -103,15 +105,40 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
                 context.Response.StatusCode = 409;
                 return;
             }
-            _stream?.Cancel();
-            _stream = cancellation;
-            _pointerTarget = null;
+            if (audio)
+            {
+                if (_stream is not { IsCancellationRequested: false } || _pointerTarget is null)
+                {
+                    context.Response.StatusCode = 409;
+                    return;
+                }
+                _audio?.Cancel();
+                _audio = cancellation;
+                streamRegistration = _stream.Token.Register(cancellation.Cancel);
+            }
+            else
+            {
+                _stream?.Cancel();
+                _stream = cancellation;
+                _pointerTarget = null;
+            }
         }
 
         try
         {
             using var socket = await context.WebSockets.AcceptWebSocketAsync(authorization.Protocol);
-            await StreamAsync(socket, device.Id, cancellation);
+            if (audio)
+            {
+                try
+                {
+                    await LiveAudio.StreamAsync(socket, cancellation);
+                }
+                catch (Exception error) when (error is ExternalException or InvalidOperationException or NotSupportedException)
+                {
+                    logger.LogDebug(error, "Windows playback capture failed.");
+                }
+            }
+            else await StreamAsync(socket, device.Id, cancellation);
         }
         catch (Exception error) when (error is OperationCanceledException or WebSocketException or ConnectionAbortedException)
         {
@@ -125,8 +152,11 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
         {
             lock (_gate)
             {
+                streamRegistration.Unregister();
+                if (_audio == cancellation) _audio = null;
                 if (_stream == cancellation)
                 {
+                    _audio?.Cancel();
                     _stream = null;
                     _pointerTarget = null;
                 }
@@ -273,7 +303,9 @@ public sealed class LiveScreenService(PairingService pairing, RemoteDeckState st
     {
         lock (_gate)
         {
-            if (_stream == stream) _pointerTarget = target;
+            if (_stream != stream) return;
+            _pointerTarget = target;
+            if (target is null) _audio?.Cancel();
         }
     }
 
